@@ -14,14 +14,27 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TreeView } from "./renderer";
-import type { ClientEventMessage, ServerMessage, UITree } from "./types";
+import { ToastRegion, type ToastItem } from "./toasts";
+import {
+  applyTheme,
+  initialTheme,
+  nextTheme,
+  resolveAppTheme,
+  storedTheme,
+  THEME_STORAGE_KEY,
+  ThemeToggle,
+  type Theme,
+} from "./theme";
+import type { ClientEventMessage, Effect, ServerMessage, UITree } from "./types";
 
 const SESSION_STORAGE_KEY = "zv-session-id";
 const MAX_RECONNECT_ATTEMPTS = 3;
+const TOAST_AUTO_DISMISS_MS = 5000;
 
 interface CreatedSession {
   session_id: string;
   tree: UITree;
+  effects?: Effect[];
 }
 
 async function createSession(path: string): Promise<CreatedSession> {
@@ -49,11 +62,66 @@ export default function App() {
   const [tree, setTree] = useState<UITree | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const attemptsRef = useRef(0);
   const unmountedRef = useRef(false);
   const reconnectTimerRef = useRef<number | undefined>(undefined);
+  const toastIdRef = useRef(0);
+  const appThemeAppliedRef = useRef(false);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+
+  const pushEffects = useCallback(
+    (effects: Effect[] | undefined) => {
+      if (!effects) {
+        return;
+      }
+      for (const effect of effects) {
+        if (effect.type !== "toast") {
+          continue;
+        }
+        toastIdRef.current += 1;
+        const id = toastIdRef.current;
+        setToasts((current) => [...current, { ...effect, id }]);
+        window.setTimeout(() => dismissToast(id), TOAST_AUTO_DISMISS_MS);
+      }
+    },
+    [dismissToast],
+  );
+
+  // The app's initial theme (from the first tree) applies only when the
+  // visitor has no stored choice of their own.
+  const applyAppTheme = useCallback((appTheme: string | undefined) => {
+    if (appThemeAppliedRef.current) {
+      return;
+    }
+    appThemeAppliedRef.current = true;
+    if (!storedTheme()) {
+      setTheme(resolveAppTheme(appTheme));
+    }
+  }, []);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((current) => {
+      const next = nextTheme(current);
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // Storage unavailable (private mode etc.): the toggle still works
+        // for this page view; it just won't persist.
+      }
+      return next;
+    });
+  }, []);
 
   const connect = useCallback(() => {
     const sessionId = sessionIdRef.current;
@@ -81,6 +149,8 @@ export default function App() {
       if (message.type === "tree") {
         setTree(message.tree);
         setError(null);
+        applyAppTheme(message.tree.theme);
+        pushEffects(message.effects);
       } else {
         setError(message.message);
       }
@@ -122,6 +192,7 @@ export default function App() {
         if (stored && restored) {
           sessionIdRef.current = stored;
           setTree(restored);
+          applyAppTheme(restored.theme);
         } else {
           const created = await createSession(window.location.pathname);
           if (cancelled) {
@@ -130,6 +201,8 @@ export default function App() {
           sessionIdRef.current = created.session_id;
           window.sessionStorage.setItem(SESSION_STORAGE_KEY, created.session_id);
           setTree(created.tree);
+          applyAppTheme(created.tree.theme);
+          pushEffects(created.effects);
         }
         connect();
       } catch (startError) {
@@ -163,6 +236,8 @@ export default function App() {
 
   return (
     <main className="zv-shell">
+      <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      <ToastRegion toasts={toasts} dismiss={dismissToast} />
       {error !== null && (
         <div className="zv-error" role="alert">
           {error}
