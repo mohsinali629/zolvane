@@ -68,7 +68,7 @@ candidate alongside forms), and "both themes" is verified by token-parity
 styling tests plus jsdom rendering — a real-browser visual pass remains
 open with the Phase 2 browser-E2E item.
 
-## Phase 4 — Interactivity & state
+## Phase 4 — Interactivity & state ✅ (implemented 2026-12-01)
 
 Fine-grained reactivity, callbacks, forms & validation, file upload,
 streaming (SSE), charts integration.
@@ -76,6 +76,21 @@ streaming (SSE), charts integration.
 **Acceptance criteria:** streaming example (token-by-token) works; form
 validation errors round-trip; large state updates stay within the measured
 performance budget.
+
+**Status note (2026-12-01):** implemented and verified — opt-in
+protocol-2 patch replies (tree differ with full-tree fallback; measured
+budget: a one-text-change patch on a 322-node tree is 110 B vs a
+31,364 B tree reply = 0.35%, budget ≤ 10%, covered by an automated
+test), forms & validation (`page.form`/`submit_button`, `validate=`,
+`zolvane.validators`), file upload (multipart endpoint, in-memory
+`UploadedFile`), SSE streaming with generator handlers (worker-thread
+execution) plus async handlers, and the deferred Phase 3 components
+(tabs, sidebar, dataframe) and built-in bar/line charts (ADR 0007).
+The streaming, form and upload examples were driven live against real
+uvicorn servers (SSE chunk order, validation round-trip, upload
+round-trip, protocol-2 patch vs protocol-1 tree). A real-browser E2E
+run remains open with the Phase 2/3/6 item — no browser is available
+in the development environment.
 
 ## Phase 5 — CLI, packaging, deployment
 
