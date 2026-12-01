@@ -1,10 +1,8 @@
 # Zolvane Architecture
 
-> Status: Phase 3 (design system & core components built). The backend
-> modules, wire protocol, session handling and rendering lifecycle below
-> describe the system **as built**; where the original Mode A target
-> design differs (notably diff/patch updates), the difference is called
-> out explicitly.
+> Status: Phase 4 (interactivity & state built). The backend modules,
+> wire protocol, session handling and rendering lifecycle below
+> describe the system **as built**.
 
 ## Overview
 
@@ -13,12 +11,12 @@ Zolvane serves a pre-built React/TypeScript single-page frontend and keeps it
 in sync with Python-side component state over a persistent connection.
 
 ```
-┌────────────────────────────┐   WebSocket (events, full-tree replies)
+┌────────────────────────────┐   WebSocket (events, tree/patch replies)
 │  Python app (user code)    │ ◄──────────────────────────────► ┌──────────────────────┐
-│  components + state        │   SSE (one-way streaming, Phase 4) │  Browser             │
+│  components + state        │   SSE (streaming, Phase 4)       │  Browser             │
 │          │                 │ ───────────────────────────────► │  React frontend      │
 │  Zolvane runtime (ASGI)    │        HTTP (initial page,       │  (pre-built, bundled │
-│  Starlette (ASGI)          │ ◄─────── static assets) ──────── │   in the wheel)      │
+│  Starlette (ASGI)          │ ◄─────── static assets, uploads) ──────── │   in the wheel)      │
 └────────────────────────────┘                                  └──────────────────────┘
 ```
 
@@ -29,18 +27,29 @@ in sync with Python-side component state over a persistent connection.
   inside larger Starlette or FastAPI applications.
 - **Modules (as built):**
   - `zolvane.app` — `App` (page registration, rendering, app theme) and
-    `Page` (the per-render builder: the full Phase 3 component library —
-    containers, typography/display, inputs, buttons, feedback, modals).
+    `Page` (the per-render builder: the full component library —
+    containers, typography/display, inputs, buttons, feedback, modals,
+    plus Phase 4 forms, file upload, stream output, tabs, sidebar,
+    dataframe and charts).
   - `zolvane.session` — `Session` and `SessionStore`: per-session state,
     input values and specs, modal visibility, the one-shot effects queue,
     UI tree and handler registry; secure random ids and idle expiry.
+    Phase 4 adds the negotiated wire protocol, stream buffers, in-memory
+    uploads, form-error state, widget state (tabs/dataframe) and the
+    form/stream registries.
   - `zolvane.server` — Starlette app factory `create_app(...)`: HTTP
     session endpoints, the WebSocket event endpoint, event-message
-    validation, typed change-value coercion and dispatch, static frontend
+    validation, typed change-value coercion and (async) dispatch, the
+    file-upload endpoint, the SSE events endpoint, static frontend
     serving.
+  - `zolvane.differ` — the protocol-2 tree differ (Phase 4): recursive,
+    id-matched diff producing `update_props` / `replace` / `insert` /
+    `remove` ops, with a full-tree fallback for anything it cannot
+    express.
+  - `zolvane.validators` — form field validators (Phase 4): callables
+    `(value) -> str | None` (`required`, `min_length`, `max_length`,
+    `email`, `number_range`), exposed as `zolvane.validators`.
   - `zolvane.cli` — `zolvane run app.py` (module loader + uvicorn).
-  - Planned for later phases: a diff/patch engine (Phase 4), SSE
-    streaming (Phase 4).
 - **Validation:** incoming WebSocket messages are parsed as JSON and
   validated field by field in `zolvane.server.validate_event_message`
   (plain checks in Phase 2; no client data is ever `eval`/`exec`'d).
@@ -53,19 +62,23 @@ in sync with Python-side component state over a persistent connection.
   never install Node or run a build.
 - The frontend is a generic renderer: it receives complete UI trees from
   the server and renders the built-in component library. It contains no
-  app-specific code.
+  app-specific code. (Phase 4: it also applies patch replies to its
+  local tree copy — `frontend/src/patch.ts` — and consumes the SSE
+  stream channel.)
 - Styling is driven by CSS-variable design tokens (`--zv-*`), with light and
   dark themes via `[data-theme]`. Tailwind is used only as a build-time
   internal tool (ADR 0004); app authors never write Tailwind classes.
 
-## Communication (as built in Phase 2)
+## Communication (as built; Phase 4 additions marked)
 
 - **Initial load:** HTTP GET serves the built frontend (`frontend/dist`,
   or a placeholder page explaining how to build it if the build is
   missing). The client then creates a session:
   `POST /api/sessions` with body `{"path": "/"}` →
   `{"session_id": "...", "tree": {...}}`, and opens
-  `WebSocket /ws/{session_id}`.
+  `WebSocket /ws/{session_id}`. **(Phase 4)** The creation body may
+  carry `"protocol": 2` to negotiate patch replies (below); creation
+  itself always returns the full tree.
 - **Client → server events:** WebSocket messages of the form
   `{"type": "event", "element_id": "el-2", "event": "click"}` or
   `{"type": "event", "element_id": "el-3", "event": "change",
@@ -82,8 +95,16 @@ in sync with Python-side component state over a persistent connection.
 - **Server → client updates:** after an event runs, the server re-runs the
   page builder for that session and replies
   `{"type": "tree", "tree": ..., "effects": [...]}` with the **complete
-  new tree** (full replacement). Fine-grained diffing/patching is a
-  Phase 4 goal — it does not exist yet.
+  new tree** (full replacement). **(Phase 4)** Protocol-2 sessions may
+  instead receive `{"type": "patch", "ops": [...], "effects": [...]}`
+  when the tree differ's ops encode smaller than the tree reply; the
+  differ matches nodes by id recursively (`update_props` with only the
+  changed props, `replace`, `insert`, `remove`) and falls back to a
+  tree reply for structural cases it does not handle (sibling
+  reorders, root changes, duplicate ids anywhere in a tree, and
+  elements moving to a different parent) — see ADR 0007 for the measured budget
+  (110 B patch vs 31,364 B tree on a 322-node page). Protocol 1 is
+  unchanged and remains the default.
 - **Effects channel (Phase 3):** one-shot side effects ride along with a
   tree reply in its `effects` list. The only effect type today is
   `{"type": "toast", "message": ..., "variant": ...}`, queued by
@@ -109,8 +130,68 @@ in sync with Python-side component state over a persistent connection.
   exceptions are answered with `{"type": "error", "message": ...}`; the
   WebSocket and the server stay alive. Handler tracebacks are logged
   server-side only and never sent to the client.
-- **Streaming:** Server-Sent Events are planned for Phase 4 (one-way
-  server→client streams); not built in Phase 2.
+- **Forms & validation (Phase 4):** inputs built inside
+  `with page.form(on_submit=...)` register as fields of the form.
+  Clicking the form's `submit_button` makes the frontend collect the
+  form subtree's current input values from the DOM and send one
+  `{"event": "submit", "values": {element_id: string}}` message. The
+  server stores the values (coerced per spec; coercion failures become
+  field errors), re-renders, runs each field's `validate=` callable,
+  and — only if all pass — calls `on_submit`. Failures are attached to
+  the failing nodes' `error` props in the reply (patch or tree); the
+  frontend renders them under the field with `aria-invalid="true"`
+  and `role="alert"`. After a failed submit, a field's `change` event
+  re-validates that field, clearing or updating its error.
+- **File upload (Phase 4):** the frontend's file input POSTs the chosen
+  file as multipart form data to `/api/sessions/{session_id}/upload`
+  with the `element_id` as a form field (and as a query parameter, so
+  the size pre-check below can target the element's limit). The server
+  checks the element's render-time spec (`max_bytes` → 413, `accept`
+  list → 400, unknown session → 404), holds the bytes in the session's
+  memory (never persisted or written to a path by the framework, and
+  dropped on expiry; the multipart transport — Starlette's parser —
+  may transiently spool large parts, over roughly 1 MB, to a temp
+  file while parsing), sets the element's value to the file metadata,
+  and the frontend then sends the normal `change` event so
+  `on_change` and re-rendering flow through the existing dispatch.
+  `page.file_upload(...)` returns an `UploadedFile`
+  (`name`/`size`/`content_type`/`read()`/`text()`) or `None`. Upload
+  errors return JSON and the frontend shows them in the error banner.
+  Size is enforced in two layers: a Content-Length pre-check rejects
+  an oversize body before it is parsed (limit + 64 KB of multipart
+  overhead allowance), and an exact post-read check backstops it for
+  chunked bodies without a Content-Length. The `accept` check is
+  **hint-level only**: it matches the filename extension and the
+  client-asserted content type, with no content sniffing — a UX hint,
+  not a security boundary; app authors must validate the content of
+  untrusted uploads themselves. Likewise `UploadedFile.name` is
+  attacker-controlled metadata and must never be used as a filesystem
+  path without sanitising it first.
+- **Streaming (Phase 4):** `GET /api/sessions/{session_id}/events` is
+  an SSE channel (`text/event-stream`; unknown session → 404 before
+  streaming starts; keep-alive comments every ~15 s). A button handler
+  may be a **generator function** registered with
+  `stream_into="key"`: dispatch starts it in a background task — the
+  sync generator runs in a worker thread (`asyncio.to_thread`) so it
+  never blocks the event loop — and each yielded string is appended
+  to the session's stream buffer and published as
+  `event: stream` with data `{"key", "chunk", "text"}` (`text` is the
+  full accumulated buffer). The frontend applies stream events to the
+  matching `stream_output` node locally. When the generator finishes,
+  the server re-renders and publishes `event: refresh`; the frontend
+  re-fetches the tree over HTTP (the simplest correct completion —
+  ADR 0007). If the generator **raises**, the server first publishes
+  `event: error` with data `{"key", "message"}` (a generic message —
+  the traceback is logged server-side only) and the frontend shows it
+  in the error banner, so a partial buffer is never silently mistaken
+  for a finished stream; the session stays usable. Handlers may also be **coroutine functions**, awaited by
+  the async dispatch; **async generator functions are rejected** with
+  a clear dispatch error. `page.stream_output(key)` renders the
+  server-side buffer, so streamed text survives reconnects.
+- **Loading state (Phase 4, frontend-only):** while a click/submit
+  reply is outstanding, the clicked button is rendered disabled with
+  `aria-busy` and a spinner, until any reply (tree, patch or error)
+  arrives.
 - **Reconnection:** the client keeps its session id in `sessionStorage`;
   on WebSocket close it retries with backoff (3 attempts) and, failing
   that, restores the session's current tree via
@@ -139,6 +220,25 @@ in sync with Python-side component state over a persistent connection.
   state, deliberately not in the user's `page.state` dict), flipped by
   `page.open_modal(id)` / `page.close_modal(id)` — typically from button
   handlers — or by the built-in `close` event.
+- **Tabs, sidebar, dataframe, charts (Phase 4):** `page.tab_group()` /
+  `page.tab(label)` — the tab nodes are the header buttons' event
+  targets; the active index is framework state (`session.ui_state`,
+  keyed by the group id), only the active tab's children reach the
+  tree, and inactive tabs' children are sink-built with the same
+  id-stability discipline as modals. `page.sidebar()` is an ordinary
+  container node; the frontend's `TreeView` splits top-level sidebar
+  nodes out of the root flow into an `<aside>` (fixed
+  `--zv-sidebar-width`, collapsing under the mobile breakpoint) and
+  renders the remaining top-level children as the main column.
+  `page.dataframe(...)` is a composite node: `table` row semantics
+  plus server-side sorting/pagination whose state lives in
+  `session.ui_state` keyed by the element id; its children are one
+  header button per column followed (when paginated) by a page-label
+  text and Previous/Next buttons, which the frontend renders into the
+  table header and footer respectively. `page.chart(kind, data)` is
+  an intentionally minimal built-in chart: the frontend renders an
+  inline SVG bar/line chart with `role="img"`, an aria-label summary
+  and a visually hidden data table — no charting library.
 - **Theming:** `ui.App(theme="system" | "light" | "dark")` sets the
   initial theme, carried on the tree root. The frontend resolves it as:
   the visitor's stored choice (`localStorage`, set by the built-in
@@ -189,9 +289,12 @@ in sync with Python-side component state over a persistent connection.
    handler from the session's current registry → the handler mutates
    session state.
 5. The runtime re-runs the page builder and sends the **whole new tree**;
-   the client replaces its rendered tree. (The Mode A target design —
-   re-render only the affected subtree, diff, and patch — is Phase 4
-   work, not Phase 2 behaviour.)
+   the client replaces its rendered tree. **(Phase 4)** For
+   protocol-2 sessions the server first diffs the old and new trees
+   and sends a patch instead whenever it is smaller (see
+   "Communication"); the lifecycle is otherwise unchanged — builders
+   still produce complete trees, and patching is purely a transport
+   optimisation with a full-tree fallback.
 
 ## Security posture
 
