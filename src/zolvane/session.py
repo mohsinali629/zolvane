@@ -31,8 +31,22 @@ class Session:
         self.path = path
         # User state, exposed to page builders as ``page.state``.
         self.state: dict[str, Any] = {}
-        # Current values of text inputs, keyed by element id.
-        self.inputs: dict[str, str] = {}
+        # Current values of input elements, keyed by element id. Values are
+        # stored in their coerced Python types (str for text-like inputs,
+        # int/float for number/slider, bool for checkbox) — the wire format
+        # is always a string; the server coerces on receipt (see
+        # ``zolvane.server``).
+        self.inputs: dict[str, Any] = {}
+        # Element id -> input spec (kind, options, range), rebuilt on every
+        # render; the server uses it to validate/coerce change events.
+        self.input_specs: dict[str, dict[str, Any]] = {}
+        # Modal id -> open flag. Modal visibility is framework state, kept
+        # out of the user's ``page.state`` dict.
+        self.modals: dict[str, bool] = {}
+        # One-shot effects (e.g. toasts) queued for the next tree reply.
+        # Drained by the server into the reply that ends the current
+        # dispatch (or the session-creation reply); never persisted.
+        self.effects: list[dict[str, Any]] = []
         # The most recently rendered UI tree (JSON-serialisable).
         self.tree: dict[str, Any] | None = None
         # Element id -> {event name -> handler}, rebuilt on every render.
@@ -46,6 +60,18 @@ class Session:
     def touch(self) -> None:
         """Mark the session as active (resets the idle-expiry clock)."""
         self.last_seen = time.monotonic()
+
+    def drain_effects(self) -> list[dict[str, Any]]:
+        """Return the queued one-shot effects and clear the queue.
+
+        Each queued effect is delivered exactly once: in the reply that
+        drains it. Effects queued during a render that is superseded
+        (e.g. the intermediate render of a change dispatch) stay queued
+        and are delivered with the final reply of that dispatch.
+        """
+        effects = self.effects
+        self.effects = []
+        return effects
 
     def is_expired(self, ttl_seconds: float, now: float | None = None) -> bool:
         current = time.monotonic() if now is None else now
