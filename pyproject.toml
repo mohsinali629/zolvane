@@ -29,6 +29,7 @@ dependencies = [
     "starlette>=0.37",
     "uvicorn[standard]>=0.30",
     "pydantic>=2.6",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]
