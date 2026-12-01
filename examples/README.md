@@ -1,11 +1,12 @@
 # Zolvane examples
 
-Two runnable Phase 2 examples:
+Two runnable Phase 2 examples, plus the Phase 3 component gallery:
 
 | File | What it shows |
 | ---- | ------------- |
 | `counter.py` | Per-session state + button events: every browser session gets its own counter. |
 | `greeting.py` | Text input + button: type a name, commit it (Enter or click elsewhere), click "Say hello". |
+| `gallery.py` | Every Phase 3 component on one page: containers (row/column/card/grid), all inputs, table/metric/badges/image, progress driven by the slider, toast buttons, a modal, and the light/dark theme toggle. |
 
 ## Run an example
 
