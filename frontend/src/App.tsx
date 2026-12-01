@@ -4,15 +4,23 @@
  * Lifecycle:
  *  1. On load, restore the stored session id (sessionStorage) by fetching
  *     its current tree, or create a fresh session with
- *     POST /api/sessions for the current path.
+ *     POST /api/sessions for the current path (protocol 2: patch replies
+ *     enabled — see ./patch.ts).
  *  2. Open WebSocket /ws/{session_id}; render every {"type":"tree"}
- *     message; show {"type":"error"} messages in a visible banner.
- *  3. On WebSocket close, retry with backoff (3 attempts: ~0.5s, 1s, 2s).
+ *     message and apply every {"type":"patch"} message to the local
+ *     tree; show {"type":"error"} messages in a visible banner. While a
+ *     click/submit reply is outstanding, that button is busy.
+ *  3. Open the SSE channel /api/sessions/{session_id}/events for
+ *     streaming: "stream" events update stream_output nodes locally,
+ *     "refresh" re-fetches the tree, and an "error" event (a generator
+ *     raised mid-stream) is shown in the error banner.
+ *  4. On WebSocket close, retry with backoff (3 attempts: ~0.5s, 1s, 2s).
  *     If reconnecting fails, fetch the session's latest tree over HTTP so
  *     the user at least sees their last known state.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { applyPatch, applyStreamText } from "./patch";
 import { TreeView } from "./renderer";
 import { ToastRegion, type ToastItem } from "./toasts";
 import {
@@ -41,7 +49,10 @@ async function createSession(path: string): Promise<CreatedSession> {
   const response = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
+    // Protocol 2: the server may answer events with patch replies
+    // instead of full trees (it falls back to trees whenever a patch
+    // would not be smaller). Session creation still returns a tree.
+    body: JSON.stringify({ path, protocol: 2 }),
   });
   if (!response.ok) {
     throw new Error(`session creation failed (HTTP ${response.status})`);
@@ -64,7 +75,10 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const attemptsRef = useRef(0);
   const unmountedRef = useRef(false);
@@ -146,10 +160,17 @@ export default function App() {
         setError("Received a malformed message from the server.");
         return;
       }
+      // Any reply — tree, patch or error — ends the busy state of the
+      // button whose event is outstanding.
+      setBusyId(null);
       if (message.type === "tree") {
         setTree(message.tree);
         setError(null);
         applyAppTheme(message.tree.theme);
+        pushEffects(message.effects);
+      } else if (message.type === "patch") {
+        setTree((current) => (current ? applyPatch(current, message.ops) : current));
+        setError(null);
         pushEffects(message.effects);
       } else {
         setError(message.message);
@@ -178,6 +199,56 @@ export default function App() {
     };
   }, []);
 
+  // SSE channel (Phase 4 streaming): "stream" events update the
+  // matching stream_output node's text locally; a "refresh" event (a
+  // generator finished) re-fetches the whole tree over HTTP.
+  const openEventStream = useCallback((id: string) => {
+    if (typeof EventSource === "undefined") {
+      return;
+    }
+    eventSourceRef.current?.close();
+    const source = new EventSource(`/api/sessions/${id}/events`);
+    eventSourceRef.current = source;
+    source.addEventListener("stream", (event: MessageEvent<string>) => {
+      try {
+        const data = JSON.parse(event.data) as { key: string; text: string };
+        setTree((current) =>
+          current ? applyStreamText(current, data.key, data.text) : current,
+        );
+      } catch {
+        // A malformed stream event must not break the page.
+      }
+    });
+    source.addEventListener("refresh", () => {
+      void fetchTree(id).then((restored) => {
+        if (restored && !unmountedRef.current) {
+          setTree(restored);
+        }
+      });
+    });
+    // A generator that raises mid-stream produces an SSE "error" event
+    // with {"key", "message"}: show it in the error banner so the
+    // partial buffer is not mistaken for a finished stream. (Native
+    // EventSource connection errors also use the "error" event name
+    // but carry no data — those are ignored here; the banner is only
+    // for server-sent stream failures.)
+    source.addEventListener("error", (event: MessageEvent<string>) => {
+      if (typeof event.data !== "string" || !event.data) {
+        return;
+      }
+      try {
+        const data = JSON.parse(event.data) as { message?: unknown };
+        setError(
+          typeof data.message === "string"
+            ? data.message
+            : "A background stream failed before it finished.",
+        );
+      } catch {
+        // Not a server stream-error payload — ignore.
+      }
+    });
+  }, []);
+
   useEffect(() => {
     unmountedRef.current = false;
     let cancelled = false;
@@ -191,6 +262,7 @@ export default function App() {
         }
         if (stored && restored) {
           sessionIdRef.current = stored;
+          setSessionId(stored);
           setTree(restored);
           applyAppTheme(restored.theme);
         } else {
@@ -199,12 +271,17 @@ export default function App() {
             return;
           }
           sessionIdRef.current = created.session_id;
+          setSessionId(created.session_id);
           window.sessionStorage.setItem(SESSION_STORAGE_KEY, created.session_id);
           setTree(created.tree);
           applyAppTheme(created.tree.theme);
           pushEffects(created.effects);
         }
         connect();
+        const activeId = sessionIdRef.current;
+        if (activeId) {
+          openEventStream(activeId);
+        }
       } catch (startError) {
         if (!cancelled) {
           setError(
@@ -222,12 +299,18 @@ export default function App() {
       unmountedRef.current = true;
       window.clearTimeout(reconnectTimerRef.current);
       socketRef.current?.close();
+      eventSourceRef.current?.close();
     };
-  }, [connect]);
+  }, [connect, openEventStream]);
 
   const send = useCallback((message: ClientEventMessage) => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
+      // Loading state: a click/submit marks its button busy until the
+      // server's reply (tree, patch or error) arrives.
+      if (message.event === "click" || message.event === "submit") {
+        setBusyId(message.element_id);
+      }
       socket.send(JSON.stringify(message));
     } else {
       setError("Not connected to the server — your last action was not sent.");
@@ -244,7 +327,13 @@ export default function App() {
         </div>
       )}
       {tree !== null ? (
-        <TreeView tree={tree} send={send} />
+        <TreeView
+          tree={tree}
+          send={send}
+          busyId={busyId}
+          sessionId={sessionId}
+          onUploadError={setError}
+        />
       ) : (
         <p className="zv-status">Connecting to Zolvane app…</p>
       )}
