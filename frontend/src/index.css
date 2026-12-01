@@ -1,0 +1,74 @@
+/*
+ * Zolvane design tokens.
+ *
+ * All visual styling in the framework is driven by CSS custom properties so
+ * apps can re-theme by overriding variables — no Tailwind classes are ever
+ * required from Python code. Tailwind, where used internally, is compiled
+ * at framework build time only (see docs/DECISIONS/0004).
+ */
+
+:root,
+[data-theme="light"] {
+  --zv-color-bg: #ffffff;
+  --zv-color-surface: #f6f7f9;
+  --zv-color-surface-raised: #ffffff;
+  --zv-color-border: #d9dee6;
+  --zv-color-text: #16181d;
+  --zv-color-text-muted: #5b6472;
+  --zv-color-accent: #5b5bd6;
+  --zv-color-accent-hover: #4a4ac4;
+  --zv-color-on-accent: #ffffff;
+  --zv-color-success: #18794e;
+  --zv-color-warning: #b25e09;
+  --zv-color-danger: #c62f3b;
+  --zv-color-focus-ring: #8b8bf0;
+
+  --zv-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --zv-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --zv-space-1: 0.25rem;
+  --zv-space-2: 0.5rem;
+  --zv-space-3: 0.75rem;
+  --zv-space-4: 1rem;
+  --zv-space-6: 1.5rem;
+  --zv-space-8: 2rem;
+
+  --zv-radius-sm: 4px;
+  --zv-radius-md: 8px;
+  --zv-radius-lg: 12px;
+
+  --zv-shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
+  --zv-shadow-md: 0 4px 12px rgb(16 24 40 / 0.1);
+}
+
+[data-theme="dark"] {
+  --zv-color-bg: #101216;
+  --zv-color-surface: #171a20;
+  --zv-color-surface-raised: #1e222b;
+  --zv-color-border: #2e3441;
+  --zv-color-text: #eef0f4;
+  --zv-color-text-muted: #9aa3b2;
+  --zv-color-accent: #8b8bf0;
+  --zv-color-accent-hover: #a5a5f5;
+  --zv-color-on-accent: #101216;
+  --zv-color-success: #4cc38a;
+  --zv-color-warning: #f0a04b;
+  --zv-color-danger: #f26d6d;
+  --zv-color-focus-ring: #8b8bf0;
+
+  --zv-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --zv-shadow-md: 0 4px 12px rgb(0 0 0 / 0.5);
+}
+
+body {
+  margin: 0;
+  background: var(--zv-color-bg);
+  color: var(--zv-color-text);
+  font-family: var(--zv-font-sans);
+}
+
+.zv-shell {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: var(--zv-space-8) var(--zv-space-4);
+}
