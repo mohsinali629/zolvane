@@ -44,15 +44,29 @@ real-browser run — no browser is available in the development environment
 yet, so the end-to-end evidence is a real uvicorn server test plus jsdom
 renderer tests, not a browser test.
 
-## Phase 3 — Design system & core components
+## Phase 3 — Design system & core components ✅ (implemented 2026-12-01)
 
-Token-based design system completed; layout components (row, column, tabs,
-sidebar), inputs, data display (table, dataframe), feedback (toast, spinner,
-progress), light/dark themes.
+Token-based design system completed; layout components (row, column, card,
+grid — **tabs/sidebar deferred**, see the status note), inputs, data display
+(table — **dataframe deferred**, see the status note), feedback (toast,
+spinner, progress), modal dialogs, light/dark themes.
 
 **Acceptance criteria:** component gallery example renders all components in
 both themes; visual/accessibility checks pass; no Tailwind classes required
 from Python.
+
+**Status note (2026-12-01):** implemented and verified — design tokens
+completed for both themes (parity enforced by styling tests), layout
+primitives (row/column/card/grid), the full input set, data display
+(table/metric/badge/image), feedback (toast effects, progress, spinner),
+modal dialogs, `key=` element identity (the ADR 0005 remedy), styling
+hooks, and the built-in theme toggle; additions recorded in ADR 0006.
+The gallery example renders every component and was driven live over
+HTTP/WebSocket. Two scope notes: tabs/sidebar from the original list are
+deferred (the layout primitives cover the MVP layouts; tabs are a Phase 4
+candidate alongside forms), and "both themes" is verified by token-parity
+styling tests plus jsdom rendering — a real-browser visual pass remains
+open with the Phase 2 browser-E2E item.
 
 ## Phase 4 — Interactivity & state
 
