@@ -9,6 +9,7 @@ event handlers with each other.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from collections.abc import Callable
@@ -21,6 +22,43 @@ EventHandler = Callable[[], None]
 
 # Default idle timeout after which a session is expired and dropped.
 DEFAULT_TTL_SECONDS = 30 * 60.0
+
+
+class UploadedFile:
+    """A file uploaded by one session's browser (Phase 4).
+
+    The bytes are held **in session memory**, owned by the session:
+    the framework never persists them or writes them to a path, and
+    they are dropped when the session expires. (Transport caveat: the
+    multipart parser — Starlette's — may transiently spool a large
+    part, over roughly 1 MB, to a temp file while the request is being
+    parsed; that spool file is the parser's, not framework storage.)
+    Returned by ``page.file_upload(...)``.
+
+    ``name`` is **attacker-controlled metadata** supplied by the
+    client: treat it as untrusted input, and never use it as a
+    filesystem path without sanitising it first.
+    """
+
+    def __init__(self, name: str, size: int, content_type: str, data: bytes) -> None:
+        self.name = name
+        self.size = size
+        self.content_type = content_type
+        self._data = data
+
+    def read(self) -> bytes:
+        """Return the file's raw bytes."""
+        return self._data
+
+    def text(self, encoding: str = "utf-8") -> str:
+        """Decode the file's bytes as text (UTF-8 by default)."""
+        return self._data.decode(encoding)
+
+    def __repr__(self) -> str:
+        return (
+            f"UploadedFile(name={self.name!r}, size={self.size}, "
+            f"content_type={self.content_type!r})"
+        )
 
 
 class Session:
@@ -53,6 +91,47 @@ class Session:
         self.handlers: dict[str, dict[str, EventHandler]] = {}
         # Element id -> element type, for interactive elements only.
         self.elements: dict[str, str] = {}
+        # Wire protocol negotiated at session creation (Phase 4): 1 =
+        # full-tree replies, 2 = patch replies when smaller (see
+        # zolvane.differ). Protocol 1 is the default and the frozen v1
+        # behaviour.
+        self.protocol: int = 1
+        # Stream key -> accumulated streamed text (Phase 4). Buffers live
+        # server-side so a stream_output element shows the full text in
+        # every render and after a reconnect.
+        self.streams: dict[str, str] = {}
+        # File-upload element id -> the uploaded file (Phase 4). Bytes
+        # are held in session memory (never persisted by the framework)
+        # and dropped with the session.
+        self.uploads: dict[str, UploadedFile] = {}
+        # Form-validation gating (Phase 4 review fix): a field's
+        # validator runs on `change` only once the field has been
+        # validated before — i.e. it has an error state, or its form
+        # has had a submit attempt. `validated_fields` holds the input
+        # ids a submit attempt has validated; `submitted_forms` holds
+        # the form ids that have seen at least one submit attempt.
+        self.validated_fields: set[str] = set()
+        self.submitted_forms: set[str] = set()
+        # Input element id -> current form-validation error message.
+        # Set by submit/change validation; attached to the node's props
+        # as "error" at render time.
+        self.form_errors: dict[str, str] = {}
+        # Framework widget state keyed by namespaced element-derived
+        # keys (tabs: active index; dataframe: sort/page). Deliberately
+        # separate from the user's ``page.state`` dict.
+        self.ui_state: dict[str, Any] = {}
+        # Form element id -> {"fields": [input ids], "on_submit":
+        # handler}, rebuilt on every render (Phase 4 forms).
+        self.forms: dict[str, dict[str, Any]] = {}
+        # Submit-button element id -> its form's element id.
+        self.submit_forms: dict[str, str] = {}
+        # Button element id -> stream key, for generator handlers
+        # registered with stream_into= (Phase 4 streaming).
+        self.stream_targets: dict[str, str] = {}
+        # Live SSE subscriber queues for this session (Phase 4). Each
+        # queue receives (event_name, data) pairs from the server's
+        # publish helper while its /events connection is open.
+        self.sse_queues: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
         now = time.monotonic()
         self.created_at = now
         self.last_seen = now
