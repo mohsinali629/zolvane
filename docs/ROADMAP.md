@@ -23,7 +23,7 @@ passes; ruff clean; CI workflow defined for Python 3.10–3.13 and the
 frontend; ADRs 0001–0004 recorded; PROJECT_STATUS.md reflects real test
 results.
 
-## Phase 2 — Core runtime vertical slice
+## Phase 2 — Core runtime vertical slice (implemented 2026-12-01)
 
 One page, a handful of components (text, heading, button, input), per-session
 state, WebSocket event round-trip, `zolvane run app.py` CLI, one example app
@@ -32,6 +32,17 @@ running end to end in a real browser.
 **Acceptance criteria:** a counter app and a form app work end to end;
 two concurrent sessions provably isolated (automated test); API prototype
 frozen after DX review + contract tests; reconnection restores the tree.
+
+**Status note (2026-12-01):** the runtime slice is implemented and verified
+(counter + greeting apps end to end over real HTTP/WebSocket, automated
+session-isolation test, reconnection restores the tree via
+`GET /api/sessions/{id}/tree`). The API freeze is **done**: the DX review
+returned *freeze with changes*, the fixes were applied (including the
+`Page.title()` → `Page.heading()` rename and the zombie-WebSocket fix),
+and the v1 API is frozen in ADR 0005. One criterion is still open: a
+real-browser run — no browser is available in the development environment
+yet, so the end-to-end evidence is a real uvicorn server test plus jsdom
+renderer tests, not a browser test.
 
 ## Phase 3 — Design system & core components
 
