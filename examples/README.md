@@ -1,12 +1,16 @@
 # Zolvane examples
 
-Two runnable Phase 2 examples, plus the Phase 3 component gallery:
+Two runnable Phase 2 examples, the Phase 3 component gallery, and the
+Phase 4 interactivity examples:
 
 | File | What it shows |
 | ---- | ------------- |
 | `counter.py` | Per-session state + button events: every browser session gets its own counter. |
 | `greeting.py` | Text input + button: type a name, commit it (Enter or click elsewhere), click "Say hello". |
 | `gallery.py` | Every Phase 3 component on one page: containers (row/column/card/grid), all inputs, table/metric/badges/image, progress driven by the slider, toast buttons, a modal, and the light/dark theme toggle. |
+| `streaming.py` | A generator button handler streaming a fake "AI" answer word by word into a `stream_output` region over SSE. |
+| `form.py` | A validated form (`page.form` + `validate=` + `ui.validators`): errors round-trip under the fields; the submit handler runs only when everything passes. |
+| `upload.py` | File upload: pick a small .txt file and see its name, size and first characters (stored in session memory only). |
 
 ## Run an example
 
