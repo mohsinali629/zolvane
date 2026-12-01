@@ -9,8 +9,10 @@ Execution model (Phase 2, deliberately simple — unchanged in Phase 3):
   session and sends the new tree to that client only. Handlers are looked
   up in the registry built by the most recent render, so a handler closure
   always sees the values the builder computed on that render.
-* The whole tree is replaced on every event. Fine-grained diffing/patching
-  is planned for Phase 4 — it does not exist yet.
+* The builder always produces a whole tree. On the wire, protocol-1
+  sessions receive that whole tree (the frozen v1 behaviour); protocol-2
+  sessions may receive a smaller patch instead (Phase 4, ADR 0007) —
+  patching is a transport optimisation, not a different execution model.
 
 Element identity (Phase 3):
 
@@ -27,6 +29,14 @@ are context managers. Nodes created inside the ``with`` block become the
 container's ``children``; nesting attaches to the innermost open container.
 The renderer walks the tree recursively.
 
+Phase 4 additions: ``form`` / ``submit_button`` with per-field
+``validate=`` validators (see :mod:`zolvane.validators`), ``file_upload``,
+``stream_output`` (fed by generator handlers via ``stream_into=``),
+``tab_group`` / ``tab``, ``sidebar``, ``dataframe`` (sortable, paginated)
+and ``chart`` (built-in bar/line SVG charts). These are additive: the
+frozen v1 execution model above is unchanged, and protocol-1 sessions
+still receive full-tree replies.
+
 Styling hooks (Phase 3): every element accepts ``classes`` (extra CSS class
 names appended to the built-in ones) and ``style`` (a dict of CSS
 properties using **kebab-case** property names, e.g.
@@ -36,12 +46,15 @@ designed to look good with neither.
 
 from __future__ import annotations
 
+import inspect
+import math
 import re
 from collections.abc import Callable
 from types import TracebackType
 from typing import Any
 
-from zolvane.session import EventHandler, Session
+from zolvane.session import EventHandler, Session, UploadedFile
+from zolvane.validators import Validator
 
 # A page builder receives a fresh Page for each render.
 PageBuilder = Callable[["Page"], None]
@@ -115,6 +128,59 @@ class _Container:
         self._page._stack.pop()
 
 
+class _FormContainer(_Container):
+    """A :class:`_Container` that also marks its subtree as one form.
+
+    While the form is open, inputs built inside it register themselves
+    as fields of the form (see :meth:`Page.form`), and a
+    :meth:`Page.submit_button` inside it binds to the form.
+    """
+
+    def __init__(self, page: Page, children: list[Node], form_id: str) -> None:
+        super().__init__(page, children)
+        self._form_id = form_id
+
+    def __enter__(self) -> Page:
+        super().__enter__()
+        self._page._form_stack.append(self._form_id)
+        return self._page
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._page._form_stack.pop()
+        super().__exit__(exc_type, exc, tb)
+
+
+class _TabGroupContainer(_Container):
+    """A :class:`_Container` carrying the tab-group context.
+
+    While the group is open, :meth:`Page.tab` calls draw their index
+    and group id from the context pushed here.
+    """
+
+    def __init__(self, page: Page, children: list[Node], group_id: str) -> None:
+        super().__init__(page, children)
+        self._group_id = group_id
+
+    def __enter__(self) -> Page:
+        super().__enter__()
+        self._page._tab_stack.append({"id": self._group_id, "next_index": 0})
+        return self._page
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._page._tab_stack.pop()
+        super().__exit__(exc_type, exc, tb)
+
+
 class Page:
     """Builder object passed to page functions for one render of one session.
 
@@ -134,6 +200,12 @@ class Page:
         self._input_specs: dict[str, dict[str, Any]] = {}
         self._keys: set[str] = set()
         self._next_index = 0
+        # Phase 4 registries, rebuilt per render like the ones above.
+        self._forms: dict[str, dict[str, Any]] = {}
+        self._submit_forms: dict[str, str] = {}
+        self._form_stack: list[str] = []
+        self._stream_targets: dict[str, str] = {}
+        self._tab_stack: list[dict[str, Any]] = []
 
     # -- identity & node plumbing ---------------------------------------------
 
@@ -192,22 +264,40 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
     ) -> Any:
         """Shared plumbing for every input element.
 
         Returns the input's current value: the value most recently sent by
         this session's browser (coerced server-side), or ``default`` before
         the first change.
+
+        Phase 4: a ``validate`` callable is recorded in the element's
+        spec (the server runs it on form submit and on change once the
+        field has an error state); an input built inside a ``page.form``
+        block registers itself as a field of that form; and a current
+        validation error for this element is attached as the node's
+        ``error`` prop.
         """
         element_id = self._element_id(key)
         current = self._session.inputs.get(element_id, default)
         props: dict[str, Any] = {"label": label, "value": current, **extra_props}
+        error = self._session.form_errors.get(element_id)
+        if error is not None:
+            props["error"] = error
         _style_props(props, classes, style)
         node: Node = {"type": node_type, "id": element_id, "props": props}
         self._stack[-1].append(node)
         self._elements[element_id] = node_type
         self._handlers[element_id] = {"change": on_change} if on_change is not None else {}
-        self._input_specs[element_id] = {"kind": node_type, **spec}
+        full_spec: dict[str, Any] = {"kind": node_type, **spec}
+        if validate is not None:
+            full_spec["validate"] = validate
+        if self._form_stack:
+            form_id = self._form_stack[-1]
+            full_spec["form"] = form_id
+            self._forms[form_id]["fields"].append(element_id)
+        self._input_specs[element_id] = full_spec
         return current
 
     # -- containers -------------------------------------------------------------
@@ -419,25 +509,7 @@ class Page:
         are padded with empty strings so every row has as many cells as
         the widest row (or the header, if that is wider).
         """
-        header: list[str]
-        body: list[list[Any]]
-        if (
-            rows
-            and any(isinstance(row, dict) for row in rows)
-            and not all(isinstance(row, dict) for row in rows)
-        ):
-            raise ValueError("table rows must not mix dict rows and list rows")
-        if rows and all(isinstance(row, dict) for row in rows):
-            dict_rows = [row for row in rows if isinstance(row, dict)]
-            header = list(columns) if columns is not None else list(dict_rows[0].keys())
-            body = [[_cell(row.get(column)) for column in header] for row in dict_rows]
-        else:
-            list_rows = [list(row) for row in rows]
-            header = list(columns) if columns is not None else []
-            width = max([len(header)] + [len(row) for row in list_rows])
-            body = [
-                [_cell(value) for value in row] + [""] * (width - len(row)) for row in list_rows
-            ]
+        header, body = _normalize_table(rows, columns)
         props: dict[str, Any] = {"columns": header, "rows": body}
         _style_props(props, classes, style)
         self._add_node("table", props)
@@ -527,6 +599,7 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        stream_into: str | None = None,
     ) -> None:
         """Add a button. ``on_click`` is a zero-argument callable that runs
         on the server when this session's user clicks the button.
@@ -534,11 +607,24 @@ class Page:
         ``variant`` is ``primary`` (default), ``secondary`` or ``danger``.
         ``key`` pins the element's identity (see module docstring).
         A disabled button renders disabled and registers no handler.
+
+        Phase 4 handler kinds: ``on_click`` may also be a **coroutine
+        function** (awaited by the server's async dispatch) or a
+        **generator function** — in that case ``stream_into`` is required
+        and names the :meth:`stream_output` key the generator's yielded
+        string chunks are streamed into (see :meth:`stream_output`).
+        Async generator functions are not supported and fail at dispatch
+        time with a clear error.
         """
         if not callable(on_click):
             raise TypeError("on_click must be callable")
         if variant not in _BUTTON_VARIANTS:
             raise ValueError(f"button variant must be one of {_BUTTON_VARIANTS}: {variant!r}")
+        if inspect.isgeneratorfunction(on_click) and stream_into is None:
+            raise ValueError(
+                "a generator on_click handler requires stream_into=<stream key> "
+                "(see page.stream_output)"
+            )
         props: dict[str, Any] = {"label": label}
         if variant != "primary":
             props["variant"] = variant
@@ -548,7 +634,9 @@ class Page:
         if disabled:
             self._add_node("button", props, key=key)
         else:
-            self._add_interactive("button", props, {"click": on_click}, key=key)
+            element_id = self._add_interactive("button", props, {"click": on_click}, key=key)
+            if stream_into is not None:
+                self._stream_targets[element_id] = stream_into
 
     # -- inputs -----------------------------------------------------------------------
     #
@@ -571,6 +659,7 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
     ) -> str:
         """Add a labelled text input and return its current value.
 
@@ -584,6 +673,12 @@ class Page:
         runs after a change event's new value has been stored and the page
         has been re-rendered once, so a handler defined in the builder can
         read the fresh value from this method's return value via closure.
+
+        ``validate`` (Phase 4) is an optional callable
+        ``(value) -> str | None`` — see :mod:`zolvane.validators`. It
+        runs on form submit (for inputs inside a :meth:`form`) and on
+        this input's ``change`` events; a returned message is shown as
+        the field's error and blocks form submission.
         """
         extra: dict[str, Any] = {}
         if placeholder is not None:
@@ -603,6 +698,7 @@ class Page:
             key=key,
             classes=classes,
             style=style,
+            validate=validate,
         )
         return str(result)
 
@@ -615,6 +711,7 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
     ) -> str:
         """Add a multi-line text area and return its current value.
 
@@ -632,6 +729,7 @@ class Page:
             key=key,
             classes=classes,
             style=style,
+            validate=validate,
         )
         return str(result)
 
@@ -644,6 +742,7 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
     ) -> float:
         """Add a numeric input and return its current value as a number.
 
@@ -662,6 +761,7 @@ class Page:
             key=key,
             classes=classes,
             style=style,
+            validate=validate,
         )
         return result
 
@@ -675,6 +775,7 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
     ) -> str:
         """Add a dropdown and return the selected option.
 
@@ -703,6 +804,7 @@ class Page:
             key=key,
             classes=classes,
             style=style,
+            validate=validate,
         )
         return str(result)
 
@@ -782,6 +884,413 @@ class Page:
             return f"key-{key}"
         return f"el-{self._next_index}"
 
+    # -- forms & validation (Phase 4) -------------------------------------------
+    #
+    # A form groups inputs: every input built inside the ``with`` block
+    # registers itself as a field of the form. Clicking the form's
+    # submit_button makes the frontend collect the form subtree's current
+    # input values and send a single ``submit`` event carrying them. The
+    # server stores those values, runs each field's ``validate=``
+    # callable, and only then calls ``on_submit`` — if any field fails,
+    # ``on_submit`` is NOT called and each failing field's error is
+    # attached to its node (``props["error"]``) in the reply. After a
+    # failed submit, changing a field re-validates that field on its
+    # normal ``change`` event, clearing or updating its error.
+
+    def form(
+        self,
+        on_submit: EventHandler,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> _FormContainer:
+        """Group inputs into a validated form::
+
+            with page.form(on_submit=save):
+                name = page.text_input("Name", validate=ui.validators.required())
+                page.submit_button("Save")
+
+        ``on_submit`` is a zero-argument callable (sync or async). It
+        runs only when every field's validator passes; inside it, read
+        the field values from the input methods' return values captured
+        by the builder closure (the usual Zolvane idiom) or from
+        ``page.state``.
+        """
+        if not callable(on_submit):
+            raise TypeError("on_submit must be callable")
+        props: dict[str, Any] = {}
+        _style_props(props, classes, style)
+        node = self._add_node("form", props, key=key, container=True)
+        form_id = str(node["id"])
+        self._forms[form_id] = {"fields": [], "on_submit": on_submit}
+        return _FormContainer(self, node["children"], form_id)
+
+    def submit_button(
+        self,
+        label: str,
+        variant: str = "primary",
+        disabled: bool = False,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add the submit button for the enclosing :meth:`form`.
+
+        Must be called inside a ``with page.form(...)`` block. Clicking
+        it fires the form's ``submit`` event (see :meth:`form`).
+        """
+        if not self._form_stack:
+            raise ValueError("submit_button must be used inside a page.form(...) block")
+        if variant not in _BUTTON_VARIANTS:
+            raise ValueError(f"button variant must be one of {_BUTTON_VARIANTS}: {variant!r}")
+        props: dict[str, Any] = {"label": label}
+        if variant != "primary":
+            props["variant"] = variant
+        if disabled:
+            props["disabled"] = True
+        _style_props(props, classes, style)
+        if disabled:
+            node = self._add_node("submit_button", props, key=key)
+            element_id = str(node["id"])
+        else:
+            # No plain handler: the server dispatches "submit" events
+            # specially (store values -> validate -> on_submit).
+            element_id = self._add_interactive("submit_button", props, {}, key=key)
+        self._submit_forms[element_id] = self._form_stack[-1]
+
+    # -- file upload (Phase 4) ----------------------------------------------------
+
+    def file_upload(
+        self,
+        label: str,
+        accept: str | None = None,
+        max_bytes: int = 5_000_000,
+        on_change: EventHandler | None = None,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> UploadedFile | None:
+        """Add a file picker and return the uploaded file, if any.
+
+        The browser POSTs the chosen file as multipart form data to
+        ``/api/sessions/{session_id}/upload``; the server checks it
+        against this element's recorded spec (``max_bytes`` — larger
+        files get a 413 error — and ``accept``, a comma-separated list
+        of extensions like ``".txt"`` and/or MIME types), holds the
+        bytes **in the session's memory** (the framework never persists
+        them or writes them to a path; the multipart transport may
+        transiently spool large parts to a temp file while parsing),
+        and the frontend then sends the normal ``change`` event, so
+        ``on_change`` and the re-render flow work exactly like other
+        inputs. Returns ``None`` until a file has been uploaded in this
+        session; afterwards an :class:`~zolvane.session.UploadedFile`
+        with ``name`` / ``size`` / ``content_type`` / ``read()`` /
+        ``text()``. Uploads are dropped when the session expires.
+
+        Two security notes. First, ``accept`` is a **hint-level check
+        only**: matching uses the filename extension and the
+        client-asserted content type, with no content sniffing — it is
+        a UX hint, **not a security boundary**. For untrusted uploads,
+        validate the content yourself before trusting it. Second,
+        ``UploadedFile.name`` is attacker-controlled metadata: treat it
+        as untrusted input and never use it as a filesystem path
+        without sanitising it first.
+        """
+        if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
+            raise ValueError(f"max_bytes must be a positive int: {max_bytes!r}")
+        element_id = self._element_id(key)
+        metadata = self._session.inputs.get(element_id)
+        props: dict[str, Any] = {"label": label, "value": metadata, "max_bytes": max_bytes}
+        if accept is not None:
+            props["accept"] = accept
+        _style_props(props, classes, style)
+        node: Node = {"type": "file_upload", "id": element_id, "props": props}
+        self._stack[-1].append(node)
+        self._elements[element_id] = "file_upload"
+        self._handlers[element_id] = {"change": on_change} if on_change is not None else {}
+        self._input_specs[element_id] = {
+            "kind": "file_upload",
+            "accept": accept,
+            "max_bytes": max_bytes,
+        }
+        return self._session.uploads.get(element_id)
+
+    # -- streaming (Phase 4) -------------------------------------------------------
+
+    def stream_output(
+        self,
+        key: str,
+        text: str = "",
+        *,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> str:
+        """Add a streaming text region identified by ``key``.
+
+        The region displays the session's accumulated buffer for
+        ``key`` (initialised to ``text`` the first time the key is
+        seen). A generator button handler registered with
+        ``stream_into=key`` appends chunks to the buffer; subscribers
+        of the session's SSE channel see each chunk live, and because
+        the buffer is server-side session state, the full text is part
+        of every tree render — it survives reconnects. Returns the
+        current buffer.
+        """
+        if not isinstance(key, str) or not key:
+            raise ValueError("stream_output key must be a non-empty string")
+        buffer = self._session.streams.setdefault(key, text)
+        props: dict[str, Any] = {"stream_key": key, "text": buffer}
+        _style_props(props, classes, style)
+        self._add_node("stream_output", props)
+        return buffer
+
+    # -- tabs & sidebar (Phase 4) ----------------------------------------------------
+
+    def tab_group(
+        self,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> _TabGroupContainer:
+        """Group :meth:`tab` sections under one tab header row::
+
+            with page.tab_group():
+                with page.tab("First"):
+                    ...
+                with page.tab("Second"):
+                    ...
+
+        The active tab index is framework state on the session, keyed
+        by this group's element id (pin it with ``key=`` if the group
+        is conditional). Only the active tab's children reach the tree;
+        inactive tabs' children are sink-built exactly like a closed
+        modal's, so every element consumes its id on every render and
+        ids/values never shift when tabs switch.
+        """
+        props: dict[str, Any] = {}
+        _style_props(props, classes, style)
+        node = self._add_node("tab_group", props, key=key, container=True)
+        return _TabGroupContainer(self, node["children"], str(node["id"]))
+
+    def tab(
+        self,
+        label: str,
+        *,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> _Container:
+        """One tab inside a :meth:`tab_group` (see its docstring).
+
+        The tab node itself is the header button's target: clicking a
+        header fires a ``click`` event on the tab node, whose built-in
+        handler activates that tab.
+        """
+        if not self._tab_stack:
+            raise ValueError("page.tab(...) must be used inside a page.tab_group() block")
+        context = self._tab_stack[-1]
+        index = int(context["next_index"])
+        context["next_index"] = index + 1
+        state_key = f"tabs:{context['id']}"
+        active = self._session.ui_state.get(state_key, 0) == index
+        props: dict[str, Any] = {"label": label, "active": active}
+        _style_props(props, classes, style)
+        node = self._add_node("tab", props, container=True)
+        tab_id = str(node["id"])
+
+        def activate(index: int = index, state_key: str = state_key) -> None:
+            self._session.ui_state[state_key] = index
+
+        self._elements[tab_id] = "tab"
+        self._handlers[tab_id] = {"click": activate}
+        if active:
+            return _Container(self, node["children"])
+        # Inactive: children are built into a sink (ids consumed, values
+        # and handlers registered) but nothing reaches the tree.
+        return _Container(self, [])
+
+    def sidebar(
+        self,
+        *,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> _Container:
+        """A sidebar region, rendered as an ``<aside>``.
+
+        The app shell lays out the page as a flex row: a top-level
+        ``sidebar`` node's content becomes the aside (fixed width from
+        the ``--zv-sidebar-width`` token, collapsing to full width
+        under the mobile breakpoint), and the page's other top-level
+        children form the main column. Mechanically, the sidebar is an
+        ordinary container node in the tree root's children; the
+        frontend's ``TreeView`` splits top-level sidebar nodes out of
+        the flow into the aside element.
+        """
+        props: dict[str, Any] = {}
+        _style_props(props, classes, style)
+        node = self._add_node("sidebar", props, container=True)
+        return _Container(self, node["children"])
+
+    # -- dataframe & charts (Phase 4) -------------------------------------------------
+
+    def dataframe(
+        self,
+        rows: list[dict[str, Any]] | list[list[Any]],
+        columns: list[str] | None = None,
+        page_size: int = 10,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add a sortable, paginated data table.
+
+        Rows follow :meth:`table` semantics (dict rows or list rows,
+        normalised the same way). Clicking a column header toggles
+        server-side sorting by that column (ascending, then descending);
+        when the rows exceed ``page_size``, a footer shows Previous /
+        Next buttons and "Page x of y". Sort and page state are
+        framework state on the session, keyed by this element's id —
+        use ``key=`` to pin the identity if the dataframe is
+        conditional. Two dataframes (or two sessions) never share
+        sort/page state.
+
+        Wire shape: the node carries the current page's rows plus
+        ``page`` / ``pages`` / ``sort_index`` / ``sort_dir`` props; its
+        children are, in order, one header button per column, then —
+        only when there is more than one page — a page-label text node
+        and the Previous/Next buttons. The frontend renders the header
+        buttons into the table header and the rest into the footer.
+        """
+        if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
+            raise ValueError(f"page_size must be a positive int: {page_size!r}")
+        header, body = _normalize_table(rows, columns)
+        element_id = self._peek_id(key)
+        state_key = f"dataframe:{element_id}"
+        state = self._session.ui_state.setdefault(
+            state_key, {"sort": None, "dir": "asc", "page": 0}
+        )
+        sort_index = state.get("sort")
+        direction = state.get("dir", "asc")
+        ordered = body
+        if isinstance(sort_index, int) and 0 <= sort_index < len(header):
+            ordered = sorted(
+                body,
+                key=lambda row: _sort_key(row[sort_index] if sort_index < len(row) else None),
+                reverse=direction == "desc",
+            )
+        total = len(ordered)
+        pages = max(1, math.ceil(total / page_size))
+        page_no = min(max(0, int(state.get("page", 0))), pages - 1)
+        state["page"] = page_no
+        page_rows = ordered[page_no * page_size : (page_no + 1) * page_size]
+        props: dict[str, Any] = {
+            "columns": header,
+            "rows": page_rows,
+            "page": page_no + 1,
+            "pages": pages,
+            "total": total,
+            "sort_index": sort_index,
+            "sort_dir": direction,
+        }
+        _style_props(props, classes, style)
+        node = self._add_node("dataframe", props, key=key, container=True)
+        with _Container(self, node["children"]):
+            for column_index, column_name in enumerate(header):
+                label = column_name
+                if sort_index == column_index:
+                    label = f"{column_name} {'↑' if direction == 'asc' else '↓'}"
+                self.button(
+                    label,
+                    on_click=self._make_sort_handler(state_key, column_index),
+                    variant="secondary",
+                )
+            if pages > 1:
+                self.text(f"Page {page_no + 1} of {pages}")
+                self.button(
+                    "Previous",
+                    on_click=self._make_page_handler(state_key, -1),
+                    variant="secondary",
+                    disabled=page_no == 0,
+                )
+                self.button(
+                    "Next",
+                    on_click=self._make_page_handler(state_key, 1),
+                    variant="secondary",
+                    disabled=page_no >= pages - 1,
+                )
+
+    def _make_sort_handler(self, state_key: str, column_index: int) -> EventHandler:
+        """Header-click handler: toggle/set the dataframe's sort."""
+
+        def handler() -> None:
+            state = self._session.ui_state.setdefault(
+                state_key, {"sort": None, "dir": "asc", "page": 0}
+            )
+            if state.get("sort") == column_index:
+                state["dir"] = "desc" if state.get("dir") == "asc" else "asc"
+            else:
+                state["sort"] = column_index
+                state["dir"] = "asc"
+            state["page"] = 0
+
+        return handler
+
+    def _make_page_handler(self, state_key: str, delta: int) -> EventHandler:
+        """Pager handler: move the dataframe's page by ``delta``."""
+
+        def handler() -> None:
+            state = self._session.ui_state.setdefault(
+                state_key, {"sort": None, "dir": "asc", "page": 0}
+            )
+            state["page"] = max(0, int(state.get("page", 0)) + delta)
+
+        return handler
+
+    def chart(
+        self,
+        kind: str,
+        data: list[dict[str, Any]],
+        title: str | None = None,
+        *,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add a built-in chart — intentionally minimal, no libraries.
+
+        ``kind`` is ``"bar"`` or ``"line"``; ``data`` is a non-empty
+        list of ``{"label": str, "value": number}`` points (values must
+        be finite numbers). The frontend renders an inline SVG chart
+        with ``role="img"``, an aria-label summarising the data, and a
+        visually hidden data table, so the chart is accessible without
+        a charting library. For richer charts, wait for a later phase
+        or embed an image.
+        """
+        if kind not in ("bar", "line"):
+            raise ValueError(f"chart kind must be 'bar' or 'line': {kind!r}")
+        if not data:
+            raise ValueError("chart data must be a non-empty list of points")
+        points: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict) or "label" not in item or "value" not in item:
+                raise ValueError("chart data points must be dicts with 'label' and 'value' keys")
+            value = item["value"]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"chart values must be finite numbers: {value!r}")
+            points.append({"label": str(item["label"]), "value": value})
+        props: dict[str, Any] = {"kind": kind, "data": points}
+        if title is not None:
+            props["title"] = title
+        _style_props(props, classes, style)
+        self._add_node("chart", props)
+
     # -- render output --------------------------------------------------------
 
     def _build(
@@ -791,9 +1300,20 @@ class Page:
         dict[str, dict[str, EventHandler]],
         dict[str, str],
         dict[str, dict[str, Any]],
+        dict[str, dict[str, Any]],
+        dict[str, str],
+        dict[str, str],
     ]:
         tree: Tree = {"type": "page", "children": self._nodes}
-        return tree, self._handlers, self._elements, self._input_specs
+        return (
+            tree,
+            self._handlers,
+            self._elements,
+            self._input_specs,
+            self._forms,
+            self._submit_forms,
+            self._stream_targets,
+        )
 
 
 def _is_scalar(value: Any) -> bool:
@@ -802,6 +1322,50 @@ def _is_scalar(value: Any) -> bool:
 
 def _cell(value: Any) -> Any:
     return value if _is_scalar(value) else str(value)
+
+
+def _normalize_table(
+    rows: list[dict[str, Any]] | list[list[Any]],
+    columns: list[str] | None,
+) -> tuple[list[str], list[list[Any]]]:
+    """Normalise table/dataframe rows to ``(header, body)``.
+
+    Shared by :meth:`Page.table` and :meth:`Page.dataframe` so both have
+    identical row semantics: dict rows and list rows must not be mixed
+    (:class:`ValueError`); ragged list rows are padded with empty
+    strings; cell values are JSON scalars (anything else is stringified).
+    """
+    if (
+        rows
+        and any(isinstance(row, dict) for row in rows)
+        and not all(isinstance(row, dict) for row in rows)
+    ):
+        raise ValueError("table rows must not mix dict rows and list rows")
+    if rows and all(isinstance(row, dict) for row in rows):
+        dict_rows = [row for row in rows if isinstance(row, dict)]
+        header = list(columns) if columns is not None else list(dict_rows[0].keys())
+        body = [[_cell(row.get(column)) for column in header] for row in dict_rows]
+        return header, body
+    list_rows = [list(row) for row in rows]
+    header = list(columns) if columns is not None else []
+    width = max([len(header)] + [len(row) for row in list_rows])
+    body = [[_cell(value) for value in row] + [""] * (width - len(row)) for row in list_rows]
+    return header, body
+
+
+def _sort_key(value: Any) -> tuple[int, float, str]:
+    """A total-order key for dataframe sorting over mixed cell types.
+
+    Numbers sort numerically before strings; ``None`` sorts last (in
+    ascending order). The tuple shape keeps comparisons type-safe.
+    """
+    if isinstance(value, bool):
+        return (0, float(value), "")
+    if isinstance(value, (int, float)):
+        return (0, float(value), "")
+    if value is None:
+        return (2, 0.0, "")
+    return (1, 0.0, str(value))
 
 
 class App:
@@ -854,11 +1418,14 @@ class App:
             raise LookupError(f"no page registered for path {session.path!r}")
         page = Page(session)
         builder(page)
-        tree, handlers, elements, input_specs = page._build()
+        tree, handlers, elements, input_specs, forms, submit_forms, stream_targets = page._build()
         tree["theme"] = self.theme
         session.tree = tree
         session.handlers = handlers
         session.elements = elements
         session.input_specs = input_specs
+        session.forms = forms
+        session.submit_forms = submit_forms
+        session.stream_targets = stream_targets
         session.touch()
         return tree
