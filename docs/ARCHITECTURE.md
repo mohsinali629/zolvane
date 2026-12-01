@@ -1,8 +1,9 @@
 # Zolvane Architecture
 
-> Status: Phase 1 (foundation). This document records the architecture
-> decided in Mode A research. It describes the target design; modules marked
-> *(planned)* do not exist yet.
+> Status: Phase 2 (core runtime built). The backend modules, wire protocol,
+> session handling and rendering lifecycle below describe the system **as
+> built** in Phase 2; where the original Mode A target design differs
+> (notably diff/patch updates), the difference is called out explicitly.
 
 ## Overview
 
@@ -11,9 +12,9 @@ Zolvane serves a pre-built React/TypeScript single-page frontend and keeps it
 in sync with Python-side component state over a persistent connection.
 
 ```
-┌────────────────────────────┐        WebSocket (events, patches)
+┌────────────────────────────┐   WebSocket (events, full-tree replies)
 │  Python app (user code)    │ ◄──────────────────────────────► ┌──────────────────────┐
-│  components + state        │        SSE (one-way streaming)   │  Browser             │
+│  components + state        │   SSE (one-way streaming, Phase 4) │  Browser             │
 │          │                 │ ───────────────────────────────► │  React frontend      │
 │  Zolvane runtime (ASGI)    │        HTTP (initial page,       │  (pre-built, bundled │
 │  Starlette (ASGI)          │ ◄─────── static assets) ──────── │   in the wheel)      │
@@ -25,16 +26,22 @@ in sync with Python-side component state over a persistent connection.
 - **ASGI server:** Starlette, served by Uvicorn. FastAPI is not a dependency;
   the app object is a standard ASGI callable, so Zolvane apps can be mounted
   inside larger Starlette or FastAPI applications.
-- **Modules (planned):**
-  - `zolvane.app` — application object, page registration, ASGI entry point.
-  - `zolvane.components` — the component library (server-side definitions
-    that serialise to a UI tree).
-  - `zolvane.state` — per-session reactive state and dependency tracking.
-  - `zolvane.runtime` — session manager, event dispatch, diff/patch engine.
-  - `zolvane.transport` — WebSocket and SSE endpoints.
-  - `zolvane.cli` — `zolvane run`, project scaffolding, diagnostics.
-- **Validation:** pydantic models for event payloads and component props at
-  the trust boundary.
+- **Modules (as built in Phase 2):**
+  - `zolvane.app` — `App` (page registration, rendering) and `Page` (the
+    per-render builder with `heading` / `text` / `button` / `text_input`).
+  - `zolvane.session` — `Session` and `SessionStore`: per-session state,
+    input values, UI tree and handler registry; secure random ids and idle
+    expiry.
+  - `zolvane.server` — Starlette app factory `create_app(...)`: HTTP
+    session endpoints, the WebSocket event endpoint, event-message
+    validation and dispatch, static frontend serving.
+  - `zolvane.cli` — `zolvane run app.py` (module loader + uvicorn).
+  - Planned for later phases: `zolvane.components` (the full component
+    library, Phase 3), a diff/patch engine (Phase 4), SSE streaming
+    (Phase 4).
+- **Validation:** incoming WebSocket messages are parsed as JSON and
+  validated field by field in `zolvane.server.validate_event_message`
+  (plain checks in Phase 2; no client data is ever `eval`/`exec`'d).
 
 ## Frontend (TypeScript/React)
 
@@ -42,57 +49,100 @@ in sync with Python-side component state over a persistent connection.
 - The frontend is **built once, at framework build time**, and the compiled
   assets ship inside the Python wheel (`src/zolvane/static/`). End users
   never install Node or run a build.
-- The frontend is a generic renderer: it receives a UI tree + patches from
+- The frontend is a generic renderer: it receives complete UI trees from
   the server and renders the built-in component library. It contains no
   app-specific code.
 - Styling is driven by CSS-variable design tokens (`--zv-*`), with light and
   dark themes via `[data-theme]`. Tailwind is used only as a build-time
   internal tool (ADR 0004); app authors never write Tailwind classes.
 
-## Communication
+## Communication (as built in Phase 2)
 
-- **Initial load:** HTTP GET serves `index.html` + static assets; the client
-  opens a WebSocket and requests the initial UI tree for its session.
-- **Client → server events:** WebSocket messages (clicks, input changes),
-  validated against pydantic schemas.
-- **Server → client updates:** the runtime computes a minimal diff of the UI
-  tree and sends a patch over the same WebSocket.
-- **Streaming:** Server-Sent Events for one-way server→client streams (e.g.
-  token streaming from an LLM, progress updates) where no client events are
-  needed on that channel.
-- **Reconnection:** on WebSocket drop the client reconnects with its session
-  id; the server re-sends the full current tree for that session (patch
-  stream is not replayed).
+- **Initial load:** HTTP GET serves the built frontend (`frontend/dist`,
+  or a placeholder page explaining how to build it if the build is
+  missing). The client then creates a session:
+  `POST /api/sessions` with body `{"path": "/"}` →
+  `{"session_id": "...", "tree": {...}}`, and opens
+  `WebSocket /ws/{session_id}`.
+- **Client → server events:** WebSocket messages of the form
+  `{"type": "event", "element_id": "el-2", "event": "click"}` or
+  `{"type": "event", "element_id": "el-3", "event": "change",
+  "value": "Ada"}`. Element ids are index-based in builder call order
+  (`el-0`, `el-1`, ...), stable across re-renders. Event handlers are
+  stored server-side per session in a registry rebuilt on each render;
+  callables are never serialised into the tree.
+- **Server → client updates:** after an event runs, the server re-runs the
+  page builder for that session and replies `{"type": "tree", "tree": ...}`
+  with the **complete new tree** (full replacement). Fine-grained
+  diffing/patching is a Phase 4 goal — it does not exist in Phase 2.
+- **Text input semantics:** a `change` event first stores the new value in
+  the session, then the page is re-rendered (so handler closures see the
+  fresh value), then the element's `on_change` handler (if any) runs, and
+  the page is re-rendered again before the reply is sent. The frontend
+  commits `change` on blur or Enter, not per keystroke.
+- **Errors:** unknown sessions/elements, malformed messages and handler
+  exceptions are answered with `{"type": "error", "message": ...}`; the
+  WebSocket and the server stay alive. Handler tracebacks are logged
+  server-side only and never sent to the client.
+- **Streaming:** Server-Sent Events are planned for Phase 4 (one-way
+  server→client streams); not built in Phase 2.
+- **Reconnection:** the client keeps its session id in `sessionStorage`;
+  on WebSocket close it retries with backoff (3 attempts) and, failing
+  that, restores the session's current tree via
+  `GET /api/sessions/{session_id}/tree`.
 
-## Session handling
+## Session handling (as built in Phase 2)
 
-- Every browser connection gets an opaque session id (secure random token,
-  stored in a cookie for reconnects).
-- **Isolation by construction:** all user state lives in a per-session state
-  object owned by the session manager. Framework code must never store user
-  state in module-level or process-global mutable containers — this is a
-  reviewed invariant, not a convention.
-- Sessions expire after a configurable idle timeout and are cleaned up by a
-  background task.
+- Every browser client gets an opaque session id
+  (`secrets.token_urlsafe(32)`), kept by the frontend in `sessionStorage`
+  for reconnects.
+- **Isolation by construction:** all user state lives in a per-session
+  `Session` object owned by the `SessionStore`. Framework code never
+  stores user state in module-level or process-global mutable containers —
+  this is a reviewed invariant, not a convention, and it is covered by an
+  automated isolation test (events in one session provably never change
+  another session's tree).
+- Sessions expire after a configurable idle timeout (default 30 minutes),
+  checked on lookup and pruned on session creation. The WebSocket
+  endpoint re-validates the session on **every** message: if the session
+  has expired while a connection sat open, the server replies with a
+  `session expired` error and closes the connection instead of
+  dispatching the event (an open connection can never outlive its
+  session).
 - **Known limitation (documented honestly):** session state is held in
   process memory, so the default deployment is a **single worker process**.
   Multi-worker deployments require a shared external state store, which is
-  out of scope for the MVP.
+  out of scope for the MVP. Sessions are not persisted across restarts.
 
-## Rendering lifecycle
+## Rendering lifecycle (as built in Phase 2)
 
-1. User code defines components and state (Python).
-2. On session start the runtime executes the page function and builds a UI
-   tree (serialisable component nodes).
+1. User code defines pages and handlers (Python).
+2. On session start the runtime executes the page builder and builds a UI
+   tree (serialisable component nodes) plus that session's handler
+   registry.
 3. The tree is sent to the client, which renders it with React.
-4. A user interaction fires an event → the bound Python handler runs →
-   state changes are tracked.
-5. The runtime re-renders only the affected subtree, diffs it against the
-   previous tree, and sends a patch.
-6. The client applies the patch and React re-renders the changed components.
+4. A user interaction fires an event → the server runs the bound Python
+   handler from the session's current registry → the handler mutates
+   session state.
+5. The runtime re-runs the page builder and sends the **whole new tree**;
+   the client replaces its rendered tree. (The Mode A target design —
+   re-render only the affected subtree, diff, and patch — is Phase 4
+   work, not Phase 2 behaviour.)
 
 ## Security posture
 
+- **Sessions are bearer capabilities.** A session id is an unguessable
+  random token (`secrets.token_urlsafe(32)`), and whoever presents it —
+  over HTTP or WebSocket — owns that session: its state, its inputs and
+  its event handlers. There is no additional authentication in v1, so a
+  leaked session id is a leaked session; ids must be treated like
+  credentials (never logged, never put in URLs that get shared).
+- **Session creation is unauthenticated and uncapped in v1.** Anyone who
+  can reach the server can create sessions (each is cheap and expires
+  after 30 idle minutes, but there is no creation cap or rate limit yet).
+  A creation cap / rate limiting is on the Phase 6 hardening list, and
+  production deployments should put their own authentication and rate
+  limiting in front of Zolvane until then.
 - Secure defaults: dev server binds to localhost; production guidance in the
   docs will cover TLS termination and proxy headers.
 - All event payloads are validated server-side; component props are typed.
