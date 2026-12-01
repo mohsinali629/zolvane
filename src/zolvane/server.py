@@ -10,13 +10,20 @@ Wire protocol (Phase 2, as built):
   ``{"type": "event", "element_id": "el-2", "event": "click"}`` or
   ``{"type": "event", "element_id": "el-3", "event": "change",
   "value": "Ada"}``. After a successful event the server replies
-  ``{"type": "tree", "tree": ...}`` with the session's fully re-rendered
-  tree. Any failure (unknown element, malformed message, handler exception)
-  is answered with ``{"type": "error", "message": ...}``; the connection
-  and the server stay alive, and handler tracebacks are logged server-side
-  only, never sent to the client. The session is re-validated on every
-  message: if it has expired, the server answers with a ``session
-  expired`` error and closes the connection instead of dispatching.
+  ``{"type": "tree", "tree": ..., "effects": [...]}`` with the session's
+  fully re-rendered tree plus any one-shot effects (toasts) queued during
+  the dispatch. Any failure (unknown element, malformed message, handler
+  exception) is answered with ``{"type": "error", "message": ...}``; the
+  connection and the server stay alive, and handler tracebacks are logged
+  server-side only, never sent to the client. The session is re-validated
+  on every message: if it has expired, the server answers with a
+  ``session expired`` error and closes the connection instead of
+  dispatching.
+* Change events always carry a **string** value on the wire. For typed
+  inputs (number, slider, checkbox, select) the server coerces and
+  validates the string against the element's spec recorded at render
+  time; an invalid value is a dispatch error and leaves the stored value
+  unchanged. A third event kind, ``close``, is sent by modal dialogs.
 * ``GET /`` (and any other non-API path) serves the built frontend from
   ``frontend/dist`` when it exists, and otherwise a placeholder page that
   explains how to build it — never a blank page.
@@ -30,6 +37,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,7 +54,10 @@ from zolvane.session import Session, SessionStore
 
 logger = logging.getLogger("zolvane.server")
 
-_EVENT_KINDS = ("click", "change")
+_EVENT_KINDS = ("click", "change", "close")
+
+# Element types that accept "change" events.
+_INPUT_TYPES = frozenset({"text_input", "textarea", "number_input", "select", "checkbox", "slider"})
 
 
 class DispatchError(Exception):
@@ -73,13 +84,86 @@ def validate_event_message(data: Any) -> EventMessage:
         raise ValueError("'element_id' must be a non-empty string")
     event = data.get("event")
     if event not in _EVENT_KINDS:
-        raise ValueError("'event' must be 'click' or 'change'")
+        raise ValueError("'event' must be 'click', 'change' or 'close'")
     value = data.get("value")
     if value is not None and not isinstance(value, str):
         raise ValueError("'value' must be a string")
     if event == "change" and value is None:
         raise ValueError("'change' events must carry a string 'value'")
     return EventMessage(element_id=element_id, event=event, value=value)
+
+
+def _parse_number(raw: str, element_id: str) -> int | float:
+    """Parse a wire string to int/float; DispatchError if not numeric.
+
+    Non-finite results are rejected: ``nan``/``inf``/``-inf`` literals and
+    values that overflow a float (e.g. ``1e999`` or a several-hundred-digit
+    integer) raise :class:`DispatchError`. A stored NaN/Infinity would
+    poison the session — it is not strict JSON and would make every later
+    tree reply unserialisable for strict clients.
+    """
+    text = raw.strip()
+    try:
+        value = int(text)
+    except ValueError:
+        pass
+    else:
+        try:
+            float(value)
+        except OverflowError:
+            raise DispatchError(
+                f"element {element_id!r} expects a finite numeric value, got {raw!r}"
+            ) from None
+        return value
+    try:
+        result = float(text)
+    except ValueError:
+        raise DispatchError(
+            f"element {element_id!r} expects a numeric value, got {raw!r}"
+        ) from None
+    if not math.isfinite(result):
+        raise DispatchError(f"element {element_id!r} expects a finite numeric value, got {raw!r}")
+    return result
+
+
+def coerce_change_value(session: Session, message: EventMessage, element_type: str) -> Any:
+    """Coerce a change event's string value to the element's Python type.
+
+    Validation is driven by the input spec recorded at render time:
+    numbers must parse, checkboxes must be ``"true"``/``"false"``, select
+    values must be among the options, slider values are clamped into
+    range. Raises :class:`DispatchError` for invalid values.
+    """
+    raw = message.value
+    if raw is None:  # guarded by validation; kept for type checkers
+        raise DispatchError("'change' events must carry a string 'value'")
+    spec = session.input_specs.get(message.element_id, {})
+    if element_type in ("text_input", "textarea"):
+        return raw
+    if element_type == "number_input":
+        return _parse_number(raw, message.element_id)
+    if element_type == "slider":
+        value = float(_parse_number(raw, message.element_id))
+        low = float(spec.get("min", 0))
+        high = float(spec.get("max", 100))
+        value = min(max(value, low), high)
+        if value.is_integer() and float(low).is_integer() and float(high).is_integer():
+            return int(value)
+        return value
+    if element_type == "checkbox":
+        if raw == "true":
+            return True
+        if raw == "false":
+            return False
+        raise DispatchError(
+            f"element {message.element_id!r} expects 'true' or 'false', got {raw!r}"
+        )
+    if element_type == "select":
+        options = spec.get("options", [])
+        if raw not in options:
+            raise DispatchError(f"value {raw!r} is not an option of element {message.element_id!r}")
+        return raw
+    raise DispatchError(f"element {message.element_id!r} does not accept 'change' events")
 
 
 def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[str, Any]:
@@ -94,21 +178,25 @@ def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[st
         raise DispatchError(f"unknown element {message.element_id!r}")
 
     if message.event == "change":
-        if element_type != "text_input":
+        if element_type not in _INPUT_TYPES:
             raise DispatchError(f"element {message.element_id!r} does not accept 'change' events")
-        if message.value is None:  # guarded by validation; kept for type checkers
-            raise DispatchError("'change' events must carry a string 'value'")
-        # 1. Store the new value, 2. re-render so the handler registry is
-        # rebuilt with closures that see the new value, 3. run on_change if
-        # the fresh registry has one, 4. re-render and return the tree.
-        session.inputs[message.element_id] = message.value
+        if session.input_specs.get(message.element_id, {}).get("disabled"):
+            # Disabled inputs are enforced server-side, not just rendered
+            # disabled: a crafted client must not be able to write to one.
+            raise DispatchError(f"element {message.element_id!r} is disabled")
+        coerced = coerce_change_value(session, message, element_type)
+        # 1. Store the new (coerced) value, 2. re-render so the handler
+        # registry is rebuilt with closures that see the new value, 3. run
+        # on_change if the fresh registry has one, 4. re-render and return
+        # the tree.
+        session.inputs[message.element_id] = coerced
         app.render(session)
         handler = session.handlers.get(message.element_id, {}).get("change")
         if handler is not None:
             handler()
         return app.render(session)
 
-    # "click"
+    # "click" and "close" both dispatch to a registered zero-arg handler.
     handler = session.handlers.get(message.element_id, {}).get(message.event)
     if handler is None:
         raise DispatchError(
@@ -184,7 +272,9 @@ def create_app(
             return JSONResponse(
                 {"error": "internal error while rendering the page"}, status_code=500
             )
-        return JSONResponse({"session_id": session.id, "tree": tree})
+        return JSONResponse(
+            {"session_id": session.id, "tree": tree, "effects": session.drain_effects()}
+        )
 
     async def get_tree(request: Request) -> Response:
         session = store.get(request.path_params["session_id"])
@@ -242,7 +332,9 @@ def create_app(
                     )
                     continue
                 session.touch()
-                await websocket.send_json({"type": "tree", "tree": tree})
+                await websocket.send_json(
+                    {"type": "tree", "tree": tree, "effects": session.drain_effects()}
+                )
         except WebSocketDisconnect:
             return
 
