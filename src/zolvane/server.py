@@ -28,36 +28,101 @@ Wire protocol (Phase 2, as built):
   ``frontend/dist`` when it exists, and otherwise a placeholder page that
   explains how to build it — never a blank page.
 
+Phase 4 additions:
+
+* **Protocol 2 (opt-in patch replies).** Session creation accepts an
+  optional ``"protocol": 2`` field. Protocol-1 sessions (the default —
+  and every pre-Phase-4 client) keep the frozen behaviour above. For
+  protocol-2 sessions, an event reply is ``{"type": "patch", "ops":
+  [...], "effects": [...]}`` whenever the tree differ
+  (:mod:`zolvane.differ`) produces ops whose JSON encoding is smaller
+  than the full-tree reply; otherwise the reply is the usual tree
+  message. Session creation itself always returns the full tree.
+* **Forms.** A ``submit`` event targets a form's submit button and
+  carries ``"values"``: a map of input element id -> current string
+  value, collected by the frontend from the form subtree. The server
+  stores the values, runs each field's ``validate=`` callable, and only
+  calls the form's ``on_submit`` when every field passes; failures come
+  back as ``error`` props on the failing fields' nodes. A field's
+  ``change`` event re-validates it only once it has been validated
+  before (it has an error state, or its form has had a submit
+  attempt) — before any submit attempt, changing a field never
+  produces a validation error.
+* **File upload.** ``POST /api/sessions/{session_id}/upload`` accepts
+  multipart form data with a ``file`` part and an ``element_id`` field.
+  The file is checked against the element's recorded spec (size ->
+  413, accept list -> 400) — size in two layers: a Content-Length
+  pre-check before the body is parsed, and an exact post-read check —
+  held in the session's memory (never persisted or written to a path
+  by the framework; the multipart transport may transiently spool
+  large parts to a temp file while parsing), and the client then
+  sends the usual ``change`` event for the element.
+* **Streaming.** ``GET /api/sessions/{session_id}/events`` is an SSE
+  channel (``text/event-stream``): ``stream`` events carry
+  ``{"key", "chunk", "text"}`` for generator handlers running with
+  ``stream_into=``, and a ``refresh`` event tells the client to
+  re-fetch the tree when a stream finishes. If a generator *raises*,
+  an ``error`` event (``{"key", "message"}``, generic message, no
+  traceback) is published before the ``refresh`` so the failure is
+  visible rather than the partial buffer looking final. Handlers may
+  be sync, coroutine functions (awaited), or sync generator functions
+  (run in a worker thread, chunks published as they are yielded).
+  Async generator handlers are rejected with a clear dispatch error.
+
 There is no ``eval``/``exec`` of client data anywhere: incoming messages
 are parsed as JSON and validated field by field before dispatch.
 """
 
 from __future__ import annotations
 
+import asyncio
 import html
+import inspect
 import json
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from zolvane.app import App
+from zolvane.differ import diff_trees
 from zolvane.session import Session, SessionStore
+from zolvane.session import UploadedFile as StoredUpload
 
 logger = logging.getLogger("zolvane.server")
 
-_EVENT_KINDS = ("click", "change", "close")
+_EVENT_KINDS = ("click", "change", "close", "submit")
 
 # Element types that accept "change" events.
-_INPUT_TYPES = frozenset({"text_input", "textarea", "number_input", "select", "checkbox", "slider"})
+_INPUT_TYPES = frozenset(
+    {"text_input", "textarea", "number_input", "select", "checkbox", "slider", "file_upload"}
+)
+
+# A callback that starts a generator handler streaming in the background:
+# (session, generator function, stream key) -> None.
+StreamStarter = Callable[[Session, Callable[[], Any], str], None]
+
+# Allowance added to an upload element's max_bytes when the upload
+# endpoint pre-checks the request's Content-Length: multipart framing
+# (boundaries, part headers, the element_id field) travels in the same
+# body as the file bytes.
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 
 class DispatchError(Exception):
@@ -71,6 +136,9 @@ class EventMessage:
     element_id: str
     event: str
     value: str | None = None
+    # For "submit" events: input element id -> current string value,
+    # collected by the frontend from the form subtree.
+    values: dict[str, str] | None = None
 
 
 def validate_event_message(data: Any) -> EventMessage:
@@ -84,13 +152,19 @@ def validate_event_message(data: Any) -> EventMessage:
         raise ValueError("'element_id' must be a non-empty string")
     event = data.get("event")
     if event not in _EVENT_KINDS:
-        raise ValueError("'event' must be 'click', 'change' or 'close'")
+        raise ValueError("'event' must be 'click', 'change', 'close' or 'submit'")
     value = data.get("value")
     if value is not None and not isinstance(value, str):
         raise ValueError("'value' must be a string")
     if event == "change" and value is None:
         raise ValueError("'change' events must carry a string 'value'")
-    return EventMessage(element_id=element_id, event=event, value=value)
+    values = data.get("values")
+    if values is not None and (
+        not isinstance(values, dict)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items())
+    ):
+        raise ValueError("'values' must be an object mapping element ids to string values")
+    return EventMessage(element_id=element_id, event=event, value=value, values=values)
 
 
 def _parse_number(raw: str, element_id: str) -> int | float:
@@ -138,6 +212,12 @@ def coerce_change_value(session: Session, message: EventMessage, element_type: s
     if raw is None:  # guarded by validation; kept for type checkers
         raise DispatchError("'change' events must carry a string 'value'")
     spec = session.input_specs.get(message.element_id, {})
+    if element_type == "file_upload":
+        # The file itself arrived via the upload endpoint; the change
+        # event only confirms it. The stored value is the metadata dict.
+        if message.element_id not in session.uploads:
+            raise DispatchError(f"no file has been uploaded for element {message.element_id!r}")
+        return session.inputs.get(message.element_id)
     if element_type in ("text_input", "textarea"):
         return raw
     if element_type == "number_input":
@@ -166,16 +246,160 @@ def coerce_change_value(session: Session, message: EventMessage, element_type: s
     raise DispatchError(f"element {message.element_id!r} does not accept 'change' events")
 
 
-def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[str, Any]:
+def _find_node(tree: dict[str, Any] | None, element_id: str) -> dict[str, Any] | None:
+    """Find a node by id in a UI tree (recursive), or ``None``."""
+    if tree is None:
+        return None
+    stack: list[dict[str, Any]] = list(tree.get("children", []))
+    while stack:
+        node = stack.pop()
+        if node.get("id") == element_id:
+            return node
+        stack.extend(node.get("children", []))
+    return None
+
+
+def _current_value(session: Session, element_id: str) -> Any:
+    """The element's current value: the stored input value if one has
+    been committed, otherwise the value in the session's current tree."""
+    if element_id in session.inputs:
+        return session.inputs[element_id]
+    node = _find_node(session.tree, element_id)
+    if node is not None:
+        value: Any = node.get("props", {}).get("value")
+        return value
+    return None
+
+
+def _run_validator(session: Session, element_id: str) -> str | None:
+    """Run the element's ``validate=`` callable on its current value.
+
+    Returns the error message, or ``None`` when the field has no
+    validator or the value passes. A validator that raises is treated
+    as a failing validator whose message is the exception's text —
+    a buggy validator must not crash dispatch.
+    """
+    validate = session.input_specs.get(element_id, {}).get("validate")
+    if validate is None:
+        return None
+    try:
+        result = validate(_current_value(session, element_id))
+    except Exception as exc:  # a validator bug becomes a field error
+        return str(exc) or exc.__class__.__name__
+    return result if isinstance(result, str) else None
+
+
+def _apply_field_validation(session: Session, element_id: str) -> None:
+    """Validate one field and record/clear its error on the session."""
+    error = _run_validator(session, element_id)
+    if error is not None:
+        session.form_errors[element_id] = error
+    else:
+        session.form_errors.pop(element_id, None)
+
+
+async def _invoke_handler(handler: Callable[[], Any]) -> None:
+    """Run a zero-arg handler; await it if it is a coroutine function."""
+    result = handler()
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _dispatch_submit(app: App, session: Session, message: EventMessage) -> dict[str, Any]:
+    """Run a form ``submit`` event (Phase 4 forms).
+
+    1. Store every pending value the client collected from the form
+       subtree (coerced per element spec; coercion failures become
+       field errors, not dispatch errors).
+    2. Re-render, then run each field's validator on its fresh value.
+    3. If any field fails: record the errors (they attach to the nodes
+       at render) and return the tree WITHOUT calling ``on_submit``.
+    4. Otherwise clear the fields' errors, call ``on_submit`` (awaited
+       if async) and return the re-rendered tree.
+    """
+    form_id = session.submit_forms.get(message.element_id)
+    if form_id is None:
+        raise DispatchError(f"element {message.element_id!r} is not a form submit button")
+    form = session.forms.get(form_id)
+    if form is None:
+        raise DispatchError("the form is no longer part of the page")
+    fields = list(form["fields"])
+    # A submit attempt validates every field of the form. From now on,
+    # each field's `change` events re-validate it (clearing or updating
+    # its error) — see the validation gating in dispatch_event_async.
+    session.submitted_forms.add(form_id)
+    session.validated_fields.update(fields)
+    pending = message.values or {}
+    coercion_errors: dict[str, str] = {}
+    for field_id in fields:
+        if field_id not in pending:
+            continue
+        field_type = session.elements.get(field_id)
+        if field_type is None or field_type == "file_upload":
+            continue  # uploads arrive via the upload endpoint, not values
+        if session.input_specs.get(field_id, {}).get("disabled"):
+            continue
+        try:
+            session.inputs[field_id] = coerce_change_value(
+                session, EventMessage(field_id, "change", pending[field_id]), field_type
+            )
+        except DispatchError as exc:
+            coercion_errors[field_id] = str(exc)
+    app.render(session)
+    form = session.forms.get(form_id)
+    if form is None:
+        raise DispatchError("the form is no longer part of the page")
+    fields = list(form["fields"])
+    errors: dict[str, str] = {}
+    for field_id in fields:
+        if field_id in coercion_errors:
+            errors[field_id] = coercion_errors[field_id]
+            continue
+        error = _run_validator(session, field_id)
+        if error is not None:
+            errors[field_id] = error
+    if errors:
+        for field_id in fields:
+            if field_id in errors:
+                session.form_errors[field_id] = errors[field_id]
+            else:
+                session.form_errors.pop(field_id, None)
+        return app.render(session)
+    for field_id in fields:
+        session.form_errors.pop(field_id, None)
+    on_submit = form["on_submit"]
+    if inspect.isgeneratorfunction(on_submit) or inspect.isasyncgenfunction(on_submit):
+        raise DispatchError("a form's on_submit must not be a generator function")
+    await _invoke_handler(on_submit)
+    return app.render(session)
+
+
+async def dispatch_event_async(
+    app: App,
+    session: Session,
+    message: EventMessage,
+    *,
+    start_stream: StreamStarter | None = None,
+) -> dict[str, Any]:
     """Run one validated event against ``session`` and return the new tree.
 
+    This is the server's dispatch path (Phase 4): handlers may be plain
+    callables, coroutine functions (awaited), or — for ``click`` —
+    generator functions registered with ``stream_into=``, which are
+    handed to ``start_stream`` to run in the background while this
+    dispatch returns the current tree immediately. Async generator
+    handlers are rejected with a clear :class:`DispatchError`.
+
     Raises :class:`DispatchError` for client-visible problems. Exceptions
-    raised by user handlers or builders propagate to the caller, which logs
-    them and answers with a generic error.
+    raised by user handlers or builders propagate to the caller, which
+    logs them and answers with a generic error.
     """
     element_type = session.elements.get(message.element_id)
     if element_type is None:
         raise DispatchError(f"unknown element {message.element_id!r}")
+
+    if message.event == "submit":
+        return await _dispatch_submit(app, session, message)
 
     if message.event == "change":
         if element_type not in _INPUT_TYPES:
@@ -186,14 +410,24 @@ def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[st
             raise DispatchError(f"element {message.element_id!r} is disabled")
         coerced = coerce_change_value(session, message, element_type)
         # 1. Store the new (coerced) value, 2. re-render so the handler
-        # registry is rebuilt with closures that see the new value, 3. run
-        # on_change if the fresh registry has one, 4. re-render and return
-        # the tree.
+        # registry is rebuilt with closures that see the new value,
+        # 3. re-validate the field — but only once it has been
+        # validated before (validation gating: the field already has
+        # an error state, or its form has had a submit attempt, which
+        # records the field in `session.validated_fields`); before any
+        # submit attempt a change must NOT produce a validation error,
+        # 4. run on_change if the fresh registry has one, 5. re-render
+        # and return the tree.
         session.inputs[message.element_id] = coerced
         app.render(session)
+        if (
+            message.element_id in session.validated_fields
+            or message.element_id in session.form_errors
+        ):
+            _apply_field_validation(session, message.element_id)
         handler = session.handlers.get(message.element_id, {}).get("change")
         if handler is not None:
-            handler()
+            await _invoke_handler(handler)
         return app.render(session)
 
     # "click" and "close" both dispatch to a registered zero-arg handler.
@@ -202,8 +436,48 @@ def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[st
         raise DispatchError(
             f"element {message.element_id!r} does not accept {message.event!r} events"
         )
-    handler()
+    if inspect.isasyncgenfunction(handler):
+        raise DispatchError(
+            "async generator handlers are not supported; use a synchronous "
+            "generator function with stream_into=... instead"
+        )
+    if inspect.isgeneratorfunction(handler):
+        stream_key = session.stream_targets.get(message.element_id)
+        if stream_key is None:
+            raise DispatchError(
+                f"generator handler for element {message.element_id!r} has no "
+                "stream target (register it with stream_into=...)"
+            )
+        if start_stream is None:
+            raise DispatchError(
+                "generator handlers stream through the server; they cannot "
+                "run in direct (synchronous) dispatch"
+            )
+        start_stream(session, handler, stream_key)
+        return app.render(session)
+    await _invoke_handler(handler)
     return app.render(session)
+
+
+def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[str, Any]:
+    """Synchronous dispatch (the frozen Phase 2/3 entry point).
+
+    Runs :func:`dispatch_event_async` to completion on a fresh event
+    loop. Sync handlers behave exactly as before; coroutine handlers
+    are awaited by that loop. Generator (streaming) handlers cannot run
+    here — they need the server's background-task machinery — and raise
+    :class:`DispatchError`. Calling this from inside a running event
+    loop also raises :class:`DispatchError`; async callers should use
+    :func:`dispatch_event_async` directly.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(dispatch_event_async(app, session, message))
+    raise DispatchError(
+        "dispatch_event() cannot be called from a running event loop; "
+        "use dispatch_event_async() instead"
+    )
 
 
 def _placeholder_html(app_title: str) -> str:
@@ -240,6 +514,32 @@ def _discover_frontend_dist() -> Path | None:
     return None
 
 
+def _accepts_file(accept: str | None, filename: str, content_type: str) -> bool:
+    """Check a file against a ``file_upload`` element's ``accept`` list.
+
+    Tokens are file extensions (``".txt"``), exact MIME types
+    (``"text/plain"``), MIME prefixes (``"image/*"``) or ``"*"``.
+    ``None``/empty accepts everything (``accept`` is a hint that the
+    server enforces only when the author set it).
+    """
+    if not accept:
+        return True
+    tokens = [token.strip() for token in accept.split(",") if token.strip()]
+    if not tokens:
+        return True
+    lowered_name = filename.lower()
+    for token in tokens:
+        if token in ("*", "*/*"):
+            return True
+        if token.startswith(".") and lowered_name.endswith(token.lower()):
+            return True
+        if token.endswith("/*") and content_type.startswith(token[:-1]):
+            return True
+        if token == content_type:
+            return True
+    return False
+
+
 def create_app(
     zolvane_app: App,
     *,
@@ -249,6 +549,122 @@ def create_app(
     """Build the Starlette ASGI app serving ``zolvane_app``."""
     store = session_store if session_store is not None else SessionStore()
     dist = frontend_dist if frontend_dist is not None else _discover_frontend_dist()
+
+    # -- streaming machinery (Phase 4) -------------------------------------
+    # Background stream tasks are owned by this server instance; a strong
+    # reference is kept until each task finishes so it cannot be garbage
+    # collected mid-stream.
+    stream_tasks: set[asyncio.Task[None]] = set()
+
+    def publish(session: Session, event: str, data: dict[str, Any]) -> None:
+        """Deliver one SSE event to every live subscriber of ``session``."""
+        for queue in list(session.sse_queues):
+            queue.put_nowait((event, data))
+
+    async def run_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
+        """Run one generator handler, publishing chunks over SSE.
+
+        The sync generator runs in a worker thread (``asyncio.to_thread``)
+        so a slow generator — including one that sleeps between chunks —
+        never blocks the event loop; chunks cross back via
+        ``call_soon_threadsafe`` into a queue this coroutine drains.
+        Each chunk is appended to the session's stream buffer and
+        published as a ``stream`` event; when the generator finishes,
+        the page is re-rendered (so the session's tree holds the full
+        text) and a ``refresh`` event tells clients to re-fetch it.
+        If the generator *raises*, an ``error`` event (``{"key",
+        "message"}``, generic — no traceback) is published before the
+        ``refresh``, so the failure is visible in the client's error
+        banner instead of the partial buffer silently looking final.
+        """
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue()
+
+        def produce() -> None:
+            try:
+                for chunk in gen_fn():
+                    if not isinstance(chunk, str):
+                        raise TypeError(
+                            f"stream generators must yield strings, got {type(chunk).__name__}"
+                        )
+                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+            except Exception:
+                logger.exception("stream generator failed for session %s", session.id)
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", None))
+            else:
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+
+        producer = asyncio.ensure_future(asyncio.to_thread(produce))
+        failed = False
+        try:
+            while True:
+                kind, chunk = await queue.get()
+                if kind == "error":
+                    failed = True
+                    break
+                if kind != "chunk" or chunk is None:
+                    break
+                buffer = session.streams.get(stream_key, "") + chunk
+                session.streams[stream_key] = buffer
+                publish(session, "stream", {"key": stream_key, "chunk": chunk, "text": buffer})
+        finally:
+            try:
+                await producer
+            except Exception:
+                logger.exception("stream producer failed for session %s", session.id)
+        try:
+            zolvane_app.render(session)
+        except Exception:
+            logger.exception("error re-rendering after stream for session %s", session.id)
+        session.touch()
+        if failed:
+            # Failure must be VISIBLE (Phase 4 review fix): subscribers
+            # get an `error` event with a generic message (the traceback
+            # is logged server-side only, never sent). The partial
+            # buffer stays in the session — it is incomplete output,
+            # not a finished stream — and the session stays usable.
+            # The `refresh` that follows still re-syncs the tree; the
+            # frontend's error banner is not cleared by a refresh.
+            publish(
+                session,
+                "error",
+                {
+                    "key": stream_key,
+                    "message": "The stream failed before it finished. "
+                    "The text shown so far is incomplete.",
+                },
+            )
+        publish(session, "refresh", {})
+
+    def start_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
+        task = asyncio.ensure_future(run_stream(session, gen_fn, stream_key))
+        stream_tasks.add(task)
+        task.add_done_callback(stream_tasks.discard)
+
+    def build_reply(
+        session: Session, old_tree: dict[str, Any] | None, new_tree: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Build the WebSocket reply for one dispatch (Phase 4 protocol).
+
+        Protocol-1 sessions always get the frozen full-tree reply.
+        Protocol-2 sessions get a patch reply when the differ produces
+        one AND its JSON encoding is smaller than the tree reply's;
+        otherwise they get the tree reply too.
+        """
+        effects = session.drain_effects()
+        if session.protocol >= 2 and old_tree is not None:
+            ops = diff_trees(old_tree, new_tree)
+            if ops is not None:
+                patch_reply: dict[str, Any] = {"type": "patch", "ops": ops, "effects": effects}
+                tree_reply: dict[str, Any] = {
+                    "type": "tree",
+                    "tree": new_tree,
+                    "effects": effects,
+                }
+                if len(json.dumps(patch_reply)) < len(json.dumps(tree_reply)):
+                    return patch_reply
+                return tree_reply
+        return {"type": "tree", "tree": new_tree, "effects": effects}
 
     async def create_session(request: Request) -> Response:
         try:
@@ -262,9 +678,16 @@ def create_app(
             return JSONResponse(
                 {"error": "'path' must be a string starting with '/'"}, status_code=400
             )
+        protocol = payload.get("protocol", 1)
+        # Strictly the int 1 or 2: bools are ints in Python and 2.0
+        # equals 2, so both must be excluded explicitly — a float or
+        # bool "protocol" is a client bug, not a negotiation.
+        if isinstance(protocol, bool) or not isinstance(protocol, int) or protocol not in (1, 2):
+            return JSONResponse({"error": "'protocol' must be 1 or 2"}, status_code=400)
         if zolvane_app.builder_for(path) is None:
             return JSONResponse({"error": f"no page registered for path {path!r}"}, status_code=404)
         session = store.create(path)
+        session.protocol = protocol
         try:
             tree = zolvane_app.render(session)
         except Exception:
@@ -282,6 +705,141 @@ def create_app(
             return JSONResponse({"error": "unknown session"}, status_code=404)
         session.touch()
         return JSONResponse({"session_id": session.id, "tree": session.tree})
+
+    async def upload_file(request: Request) -> Response:
+        """Store one uploaded file in the session (Phase 4).
+
+        Multipart form data with a ``file`` part and an ``element_id``
+        field. The element's spec (recorded at render time) decides the
+        size limit (413 when exceeded) and the accept list (400 when
+        the file doesn't match). Size is enforced in two layers: a
+        Content-Length pre-check rejects oversize bodies before they
+        are parsed, and an exact post-read check backstops it (e.g.
+        for chunked bodies). The bytes are held in the session's
+        memory and are never persisted or written to a path by the
+        framework (the multipart transport may transiently spool large
+        parts to a temp file while parsing — Starlette behaviour);
+        the response carries the file metadata that the element's tree
+        value then shows.
+        """
+        session = store.get(request.path_params["session_id"])
+        if session is None:
+            return JSONResponse({"error": "unknown session"}, status_code=404)
+        # Size enforcement, layer 1 (Phase 4 review fix): reject an
+        # oversize body BEFORE parsing it, when the request carries a
+        # Content-Length header. The applicable limit is the target
+        # element's max_bytes when the element is identified by the
+        # `element_id` query parameter (the frontend sends it there as
+        # well as in the form body); otherwise it is the largest
+        # max_bytes among the session's upload elements — a body
+        # bigger than that plus multipart overhead cannot succeed for
+        # any element. Layer 2 is the exact post-read length check
+        # further down, which also covers chunked bodies that carry no
+        # Content-Length.
+        limits = [
+            int(spec.get("max_bytes", 5_000_000))
+            for spec in session.input_specs.values()
+            if spec.get("kind") == "file_upload"
+        ]
+        query_spec = session.input_specs.get(request.query_params.get("element_id") or "")
+        if query_spec is not None and query_spec.get("kind") == "file_upload":
+            limits = [int(query_spec.get("max_bytes", 5_000_000))]
+        content_length = request.headers.get("content-length")
+        if limits and content_length is not None:
+            try:
+                declared_length = int(content_length)
+            except ValueError:
+                declared_length = -1
+            if declared_length > max(limits) + _MULTIPART_OVERHEAD_BYTES:
+                return JSONResponse(
+                    {
+                        "error": "request body is "
+                        f"{declared_length} bytes; the upload limit is "
+                        f"{max(limits)} bytes"
+                    },
+                    status_code=413,
+                )
+        try:
+            form = await request.form()
+        except Exception:
+            return JSONResponse(
+                {"error": "request body must be multipart form data"}, status_code=400
+            )
+        element_id = form.get("element_id")
+        if not isinstance(element_id, str) or not element_id:
+            return JSONResponse({"error": "'element_id' form field is required"}, status_code=400)
+        spec = session.input_specs.get(element_id)
+        if spec is None or spec.get("kind") != "file_upload":
+            return JSONResponse(
+                {"error": f"element {element_id!r} is not a file upload"}, status_code=400
+            )
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            return JSONResponse({"error": "'file' form field is required"}, status_code=400)
+        data = await upload.read()
+        # Size enforcement, layer 2: the exact per-element check on
+        # the bytes actually received (the backstop for chunked bodies
+        # and for bodies the layer-1 Content-Length check could not
+        # attribute to this element).
+        max_bytes = int(spec.get("max_bytes", 5_000_000))
+        if len(data) > max_bytes:
+            return JSONResponse(
+                {"error": f"file is {len(data)} bytes; the limit is {max_bytes} bytes"},
+                status_code=413,
+            )
+        filename = upload.filename or "upload"
+        content_type = upload.content_type or "application/octet-stream"
+        if not _accepts_file(spec.get("accept"), filename, content_type):
+            return JSONResponse(
+                {"error": f"file {filename!r} does not match the accepted types"},
+                status_code=400,
+            )
+        session.uploads[element_id] = StoredUpload(
+            name=filename, size=len(data), content_type=content_type, data=data
+        )
+        metadata: dict[str, Any] = {
+            "name": filename,
+            "size": len(data),
+            "content_type": content_type,
+        }
+        session.inputs[element_id] = metadata
+        session.touch()
+        try:
+            zolvane_app.render(session)
+        except Exception:
+            logger.exception("error re-rendering after upload for session %s", session.id)
+            return JSONResponse({"error": "internal error after upload"}, status_code=500)
+        return JSONResponse({"ok": True, "file": metadata})
+
+    async def session_events(request: Request) -> Response:
+        """SSE channel for one session (Phase 4 streaming).
+
+        Unknown sessions get a plain 404 *before* any streaming starts.
+        Subscribers receive ``stream`` events (``{"key", "chunk",
+        "text"}``) while a generator handler runs, and a ``refresh``
+        event when it finishes. A keep-alive comment is sent every
+        ~15 seconds of silence.
+        """
+        session = store.get(request.path_params["session_id"])
+        if session is None:
+            return JSONResponse({"error": "unknown session"}, status_code=404)
+        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        session.sse_queues.add(queue)
+
+        async def event_stream() -> Any:
+            try:
+                while True:
+                    try:
+                        event, data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    except TimeoutError:
+                        session.touch()
+                        yield ": keep-alive\n\n"
+                        continue
+                    yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
+            finally:
+                session.sse_queues.discard(queue)
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
 
     async def websocket_endpoint(websocket: WebSocket) -> None:
         session_id = websocket.path_params["session_id"]
@@ -315,8 +873,11 @@ def create_app(
                 except ValueError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})
                     continue
+                old_tree = session.tree
                 try:
-                    tree = dispatch_event(zolvane_app, session, message)
+                    tree = await dispatch_event_async(
+                        zolvane_app, session, message, start_stream=start_stream
+                    )
                 except DispatchError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})
                     continue
@@ -332,9 +893,7 @@ def create_app(
                     )
                     continue
                 session.touch()
-                await websocket.send_json(
-                    {"type": "tree", "tree": tree, "effects": session.drain_effects()}
-                )
+                await websocket.send_json(build_reply(session, old_tree, tree))
         except WebSocketDisconnect:
             return
 
@@ -351,6 +910,8 @@ def create_app(
     routes: list[Route | WebSocketRoute | Mount] = [
         Route("/api/sessions", create_session, methods=["POST"]),
         Route("/api/sessions/{session_id}/tree", get_tree, methods=["GET"]),
+        Route("/api/sessions/{session_id}/upload", upload_file, methods=["POST"]),
+        Route("/api/sessions/{session_id}/events", session_events, methods=["GET"]),
         WebSocketRoute("/ws/{session_id}", websocket_endpoint),
     ]
     if dist is not None and (dist / "assets").is_dir():
