@@ -15,6 +15,19 @@
  * (text_input, number_input) commit a `change` event on blur or Enter;
  * textarea commits on blur; select, checkbox and slider commit
  * immediately on change.
+ *
+ * Phase 4 nodes: `form` (collects its subtree's input values when its
+ * submit_button is clicked and sends one `submit` event), `file_upload`
+ * (POSTs the file to the session's upload endpoint, then sends the
+ * usual `change` event), `stream_output` (text driven by SSE stream
+ * events), `tab_group`/`tab` (header buttons fire `click` on the tab
+ * node; only the active tab's children render), `sidebar` (split out
+ * by TreeView into an <aside>), `dataframe` (header-button children
+ * render into the table header; the rest into the footer) and `chart`
+ * (inline SVG bar/line). Inputs with an `error` prop render it under
+ * the field with aria-invalid + role="alert". While an event reply is
+ * outstanding, the clicked button is busy (aria-busy, disabled,
+ * spinner) — the app shell passes that element's id as `busyId`.
  */
 
 import {
@@ -28,7 +41,7 @@ import type { ClientEventMessage, SendEvent, UINode, UITree } from "./types";
 
 export function eventMessageFor(
   node: UINode,
-  event: "click" | "change" | "close",
+  event: "click" | "change" | "close" | "submit",
   value?: string,
 ): ClientEventMessage {
   const message: ClientEventMessage = { type: "event", element_id: node.id, event };
@@ -89,10 +102,35 @@ function styleFor(node: UINode): CSSProperties | undefined {
   return Object.keys(style).length > 0 ? (style as CSSProperties) : undefined;
 }
 
-function childrenOf(node: UINode, send: SendEvent): ReactNode {
+/** Rendering context threaded through the tree (Phase 4). */
+export interface ViewEnv {
+  send: SendEvent;
+  /** Id of the button whose event reply is outstanding, if any. */
+  busyId?: string | null;
+  /** Current session id (needed by the file-upload endpoint). */
+  sessionId?: string | null;
+  /** Reports an upload failure to the app shell's error banner. */
+  onUploadError?: (message: string) => void;
+}
+
+function childrenOf(node: UINode, env: ViewEnv): ReactNode {
   return (node.children ?? []).map((child) => (
-    <NodeView key={child.id} node={child} send={send} />
+    <NodeView key={child.id} node={child} {...env} />
   ));
+}
+
+/** A field's validation error text, if the server attached one. */
+function errorOf(node: UINode): string | undefined {
+  const error = node.props.error;
+  return typeof error === "string" && error ? error : undefined;
+}
+
+function FieldError({ error }: { error: string }) {
+  return (
+    <p className="zv-field-error" role="alert">
+      {error}
+    </p>
+  );
 }
 
 /** A text-like input with a local draft; commits per the commit model. */
@@ -122,11 +160,13 @@ function DraftInputNode({
     }
   };
 
+  const error = errorOf(node);
   const shared = {
     id: node.id,
     className: classNameFor(node, kind === "textarea" ? "zv-textarea" : "zv-input"),
     style: styleFor(node),
     disabled: boolProp(node, "disabled"),
+    "aria-invalid": error ? true : undefined,
     onBlur: commit,
   };
 
@@ -156,6 +196,7 @@ function DraftInputNode({
           }}
         />
       )}
+      {error && <FieldError error={error} />}
     </div>
   );
 }
@@ -164,6 +205,7 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
   const options = Array.isArray(node.props.options)
     ? node.props.options.filter((option): option is string => typeof option === "string")
     : [];
+  const error = errorOf(node);
   return (
     <div className="zv-field">
       <label className="zv-field-label" htmlFor={node.id}>
@@ -174,6 +216,7 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
         className={classNameFor(node, "zv-select")}
         style={styleFor(node)}
         value={stringProp(node, "value")}
+        aria-invalid={error ? true : undefined}
         onChange={(event) => send(eventMessageFor(node, "change", event.target.value))}
       >
         {options.map((option) => (
@@ -182,6 +225,7 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
           </option>
         ))}
       </select>
+      {error && <FieldError error={error} />}
     </div>
   );
 }
@@ -263,7 +307,8 @@ function TableNode({ node }: { node: UINode }) {
   );
 }
 
-function ModalNode({ node, send }: { node: UINode; send: SendEvent }) {
+function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const send = env.send;
   const titleId = `${node.id}-title`;
   const close = () => send(eventMessageFor(node, "close"));
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -319,13 +364,350 @@ function ModalNode({ node, send }: { node: UINode; send: SendEvent }) {
             ×
           </button>
         </div>
-        <div className="zv-modal-body">{childrenOf(node, send)}</div>
+        <div className="zv-modal-body">{childrenOf(node, env)}</div>
       </div>
     </div>
   );
 }
 
-export function NodeView({ node, send }: { node: UINode; send: SendEvent }) {
+/** A button's inner content, with a spinner while its reply is pending. */
+function ButtonContent({ node, busy }: { node: UINode; busy: boolean }) {
+  return (
+    <>
+      {busy && <span className="zv-spinner zv-button-spinner" aria-hidden="true" />}
+      {stringProp(node, "label")}
+    </>
+  );
+}
+
+function FormNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  return (
+    <form
+      className={classNameFor(node, "zv-form")}
+      style={styleFor(node)}
+      data-zv-form-id={node.id}
+      onSubmit={(event) => event.preventDefault()}
+    >
+      {childrenOf(node, env)}
+    </form>
+  );
+}
+
+function SubmitButtonNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const busy = env.busyId === node.id;
+  const variant = stringProp(node, "variant") || "primary";
+  const onClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    // Collect the enclosing form subtree's current input values from
+    // the DOM (drafts included) and send them with the submit event.
+    const formElement = event.currentTarget.closest<HTMLElement>("[data-zv-form-id]");
+    const values: Record<string, string> = {};
+    if (formElement) {
+      formElement
+        .querySelectorAll("input, select, textarea")
+        .forEach((element) => {
+          if (!element.id) {
+            return;
+          }
+          if (element instanceof HTMLInputElement) {
+            if (element.type === "checkbox") {
+              values[element.id] = element.checked ? "true" : "false";
+            } else if (element.type !== "file") {
+              // Files travel via the upload endpoint, never as values.
+              values[element.id] = element.value;
+            }
+          } else if (
+            element instanceof HTMLSelectElement ||
+            element instanceof HTMLTextAreaElement
+          ) {
+            values[element.id] = element.value;
+          }
+        });
+    }
+    env.send({ type: "event", element_id: node.id, event: "submit", values });
+  };
+  return (
+    <button
+      type="button"
+      className={classNameFor(node, `zv-button zv-button-${variant}`)}
+      style={styleFor(node)}
+      disabled={boolProp(node, "disabled") || busy}
+      aria-busy={busy || undefined}
+      onClick={onClick}
+    >
+      <ButtonContent node={node} busy={busy} />
+    </button>
+  );
+}
+
+function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const metadata =
+    typeof node.props.value === "object" && node.props.value !== null
+      ? (node.props.value as { name?: unknown; size?: unknown })
+      : null;
+  const onChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    if (!env.sessionId) {
+      env.onUploadError?.("Not connected to the server — the upload was not sent.");
+      return;
+    }
+    const body = new FormData();
+    body.append("file", file);
+    body.append("element_id", node.id);
+    void (async () => {
+      try {
+        // The element id also travels as a query parameter so the
+        // server can apply its Content-Length size pre-check to this
+        // element's limit before parsing the multipart body.
+        const response = await fetch(
+          `/api/sessions/${env.sessionId}/upload?element_id=${encodeURIComponent(node.id)}`,
+          {
+            method: "POST",
+            body,
+          },
+        );
+        if (!response.ok) {
+          let message = `Upload failed (HTTP ${response.status})`;
+          try {
+            const payload = (await response.json()) as { error?: unknown };
+            if (typeof payload.error === "string") {
+              message = payload.error;
+            }
+          } catch {
+            // Keep the HTTP-status message.
+          }
+          env.onUploadError?.(message);
+          return;
+        }
+        // The file is stored server-side; the normal change event now
+        // runs on_change and re-renders through the usual dispatch.
+        env.send(eventMessageFor(node, "change", file.name));
+      } catch {
+        env.onUploadError?.("Upload failed — could not reach the server.");
+      }
+    })();
+  };
+  return (
+    <div className="zv-field">
+      <label className="zv-field-label" htmlFor={node.id}>
+        {stringProp(node, "label")}
+      </label>
+      <input
+        id={node.id}
+        type="file"
+        className={classNameFor(node, "zv-upload")}
+        style={styleFor(node)}
+        accept={stringProp(node, "accept") || undefined}
+        onChange={onChange}
+      />
+      {metadata && typeof metadata.name === "string" && (
+        <span className="zv-file-info">
+          {metadata.name}
+          {typeof metadata.size === "number" ? ` — ${metadata.size} bytes` : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const tabs = node.children ?? [];
+  const active = tabs.find((tab) => tab.props.active === true) ?? tabs[0];
+  return (
+    <div className={classNameFor(node, "zv-tabs")} style={styleFor(node)}>
+      <div className="zv-tab-headers" role="tablist">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === active}
+            className="zv-tab-header"
+            onClick={() => env.send(eventMessageFor(tab, "click"))}
+          >
+            {stringProp(tab, "label")}
+          </button>
+        ))}
+      </div>
+      <div className="zv-tab-panel" role="tabpanel">
+        {active ? childrenOf(active, env) : null}
+      </div>
+    </div>
+  );
+}
+
+function DataframeNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const columns = Array.isArray(node.props.columns)
+    ? node.props.columns.map((column) => String(column))
+    : [];
+  const rows = Array.isArray(node.props.rows) ? node.props.rows : [];
+  const kids = node.children ?? [];
+  // Wire contract (see Page.dataframe): the first `columns.length`
+  // children are the header buttons; the rest form the footer.
+  const headerButtons = kids.slice(0, columns.length);
+  const footer = kids.slice(columns.length);
+  return (
+    <div className={classNameFor(node, "zv-dataframe")} style={styleFor(node)}>
+      <div className="zv-table-wrap">
+        <table className="zv-table">
+          <thead>
+            <tr>
+              {columns.map((column, index) => (
+                <th key={`${column}-${index}`} scope="col">
+                  {headerButtons[index] ? (
+                    <NodeView node={headerButtons[index]} {...env} />
+                  ) : (
+                    column
+                  )}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {(Array.isArray(row) ? row : []).map((cell, cellIndex) => (
+                  <td key={cellIndex}>
+                    {cell === null || cell === undefined ? "" : String(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {footer.length > 0 && (
+        <div className="zv-dataframe-footer">
+          {footer.map((child) => (
+            <NodeView key={child.id} node={child} {...env} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ChartPoint {
+  label: string;
+  value: number;
+}
+
+function ChartNode({ node }: { node: UINode }) {
+  const rawData = Array.isArray(node.props.data) ? node.props.data : [];
+  const data: ChartPoint[] = rawData
+    .filter(
+      (point): point is ChartPoint =>
+        typeof point === "object" &&
+        point !== null &&
+        typeof (point as ChartPoint).label === "string" &&
+        typeof (point as ChartPoint).value === "number",
+    )
+    .map((point) => ({ label: point.label, value: point.value }));
+  const kind = stringProp(node, "kind") || "bar";
+  const title = stringProp(node, "title");
+  const width = 320;
+  const height = 180;
+  const pad = 24;
+  const values = data.map((point) => point.value);
+  const minValue = Math.min(0, ...values);
+  const maxValue = Math.max(0, ...values);
+  const range = maxValue - minValue || 1;
+  const y = (value: number) =>
+    height - pad - ((value - minValue) / range) * (height - 2 * pad);
+  const summary = `${title || (kind === "bar" ? "Bar chart" : "Line chart")}: ${data
+    .map((point) => `${point.label} ${point.value}`)
+    .join(", ")}`;
+  return (
+    <figure className={classNameFor(node, "zv-chart")} style={styleFor(node)}>
+      {title && <figcaption className="zv-chart-title">{title}</figcaption>}
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={summary}>
+        <title>{summary}</title>
+        <line
+          className="zv-chart-axis"
+          x1={pad}
+          y1={y(0)}
+          x2={width - pad}
+          y2={y(0)}
+        />
+        {kind === "bar"
+          ? data.map((point, index) => {
+              const band = (width - 2 * pad) / Math.max(1, data.length);
+              const barWidth = band * 0.6;
+              const top = y(Math.max(point.value, 0));
+              const barHeight = Math.abs(y(point.value) - y(0));
+              return (
+                <rect
+                  key={`${point.label}-${index}`}
+                  className="zv-chart-bar"
+                  x={pad + band * index + (band - barWidth) / 2}
+                  y={top}
+                  width={barWidth}
+                  height={barHeight}
+                />
+              );
+            })
+          : data.length > 0 && (
+              <>
+                <polyline
+                  className="zv-chart-line"
+                  points={data
+                    .map((point, index) => {
+                      const x =
+                        data.length === 1
+                          ? width / 2
+                          : pad + (index * (width - 2 * pad)) / (data.length - 1);
+                      return `${x},${y(point.value)}`;
+                    })
+                    .join(" ")}
+                />
+                {data.map((point, index) => {
+                  const x =
+                    data.length === 1
+                      ? width / 2
+                      : pad + (index * (width - 2 * pad)) / (data.length - 1);
+                  return (
+                    <circle
+                      key={`${point.label}-${index}`}
+                      className="zv-chart-point"
+                      cx={x}
+                      cy={y(point.value)}
+                      r={3}
+                    />
+                  );
+                })}
+              </>
+            )}
+      </svg>
+      <table className="zv-visually-hidden">
+        <tbody>
+          {data.map((point, index) => (
+            <tr key={`${point.label}-${index}`}>
+              <th scope="row">{point.label}</th>
+              <td>{point.value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  );
+}
+
+export function NodeView({
+  node,
+  send,
+  busyId,
+  sessionId,
+  onUploadError,
+}: {
+  node: UINode;
+  send: SendEvent;
+  busyId?: string | null;
+  sessionId?: string | null;
+  onUploadError?: (message: string) => void;
+}) {
+  const env: ViewEnv = { send, busyId, sessionId, onUploadError };
   switch (node.type) {
     case "heading": {
       const level = numberProp(node, "level", 1);
@@ -415,18 +797,22 @@ export function NodeView({ node, send }: { node: UINode; send: SendEvent }) {
       );
     case "button": {
       const variant = stringProp(node, "variant") || "primary";
+      const busy = busyId === node.id;
       return (
         <button
           type="button"
           className={classNameFor(node, `zv-button zv-button-${variant}`)}
           style={styleFor(node)}
-          disabled={boolProp(node, "disabled")}
+          disabled={boolProp(node, "disabled") || busy}
+          aria-busy={busy || undefined}
           onClick={() => send(eventMessageFor(node, "click"))}
         >
-          {stringProp(node, "label")}
+          <ButtonContent node={node} busy={busy} />
         </button>
       );
     }
+    case "submit_button":
+      return <SubmitButtonNode node={node} env={env} />;
     case "text_input":
       return <DraftInputNode node={node} send={send} kind="text" />;
     case "textarea":
@@ -439,16 +825,42 @@ export function NodeView({ node, send }: { node: UINode; send: SendEvent }) {
       return <CheckboxNode node={node} send={send} />;
     case "slider":
       return <SliderNode node={node} send={send} />;
+    case "file_upload":
+      return <FileUploadNode node={node} env={env} />;
+    case "stream_output":
+      return (
+        <div className={classNameFor(node, "zv-stream-output")} style={styleFor(node)}>
+          {stringProp(node, "text")}
+        </div>
+      );
+    case "form":
+      return <FormNode node={node} env={env} />;
+    case "tab_group":
+      return <TabGroupNode node={node} env={env} />;
+    case "tab":
+      // A tab rendered outside its group (should not happen): show its
+      // children directly rather than dropping them.
+      return <div className="zv-tab-panel">{childrenOf(node, env)}</div>;
+    case "sidebar":
+      return (
+        <aside className={classNameFor(node, "zv-sidebar")} style={styleFor(node)}>
+          {childrenOf(node, env)}
+        </aside>
+      );
+    case "dataframe":
+      return <DataframeNode node={node} env={env} />;
+    case "chart":
+      return <ChartNode node={node} />;
     case "row":
       return (
         <div className={classNameFor(node, "zv-row")} style={styleFor(node)}>
-          {childrenOf(node, send)}
+          {childrenOf(node, env)}
         </div>
       );
     case "column":
       return (
         <div className={classNameFor(node, "zv-column")} style={styleFor(node)}>
-          {childrenOf(node, send)}
+          {childrenOf(node, env)}
         </div>
       );
     case "card":
@@ -457,7 +869,7 @@ export function NodeView({ node, send }: { node: UINode; send: SendEvent }) {
           {typeof node.props.title === "string" && (
             <h3 className="zv-card-title">{node.props.title}</h3>
           )}
-          {childrenOf(node, send)}
+          {childrenOf(node, env)}
         </section>
       );
     case "grid": {
@@ -467,23 +879,54 @@ export function NodeView({ node, send }: { node: UINode; send: SendEvent }) {
           className={classNameFor(node, `zv-grid zv-grid-cols-${columns}`)}
           style={styleFor(node)}
         >
-          {childrenOf(node, send)}
+          {childrenOf(node, env)}
         </div>
       );
     }
     case "modal":
-      return <ModalNode node={node} send={send} />;
+      return <ModalNode node={node} env={env} />;
     default:
       return <p className="zv-text zv-unsupported">Unsupported element: {node.type}</p>;
   }
 }
 
-export function TreeView({ tree, send }: { tree: UITree; send: SendEvent }) {
+export function TreeView({
+  tree,
+  send,
+  busyId,
+  sessionId,
+  onUploadError,
+}: {
+  tree: UITree;
+  send: SendEvent;
+  busyId?: string | null;
+  sessionId?: string | null;
+  onUploadError?: (message: string) => void;
+}) {
+  const env: ViewEnv = { send, busyId, sessionId, onUploadError };
+  const sidebars = tree.children.filter((node) => node.type === "sidebar");
+  if (sidebars.length === 0) {
+    return (
+      <div className="zv-page">
+        {tree.children.map((node) => (
+          <NodeView key={node.id} node={node} {...env} />
+        ))}
+      </div>
+    );
+  }
+  // App-shell layout: top-level sidebar nodes become the aside column;
+  // everything else is the main column (see Page.sidebar).
+  const main = tree.children.filter((node) => node.type !== "sidebar");
   return (
-    <div className="zv-page">
-      {tree.children.map((node) => (
-        <NodeView key={node.id} node={node} send={send} />
+    <div className="zv-layout">
+      {sidebars.map((node) => (
+        <NodeView key={node.id} node={node} {...env} />
       ))}
+      <div className="zv-page zv-main">
+        {main.map((node) => (
+          <NodeView key={node.id} node={node} {...env} />
+        ))}
+      </div>
     </div>
   );
 }
