@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zolvane"
+version = "0.1.0.dev0"
+description = "Python-first web UI framework — build beautiful interactive web apps in pure Python"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [
+    { name = "Zolvane contributors" },
+]
+keywords = ["web", "ui", "framework", "dashboard", "reactive"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: User Interfaces",
+]
+dependencies = [
+    "starlette>=0.37",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "build>=1.2",
+]
+
+[project.scripts]
+zolvane = "zolvane.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mohsinali629/zolvane"
+Repository = "https://github.com/mohsinali629/zolvane"
+Issues = "https://github.com/mohsinali629/zolvane/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zolvane"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+packages = ["zolvane"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-q"
