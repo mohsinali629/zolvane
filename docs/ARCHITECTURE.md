@@ -1,9 +1,10 @@
 # Zolvane Architecture
 
-> Status: Phase 2 (core runtime built). The backend modules, wire protocol,
-> session handling and rendering lifecycle below describe the system **as
-> built** in Phase 2; where the original Mode A target design differs
-> (notably diff/patch updates), the difference is called out explicitly.
+> Status: Phase 3 (design system & core components built). The backend
+> modules, wire protocol, session handling and rendering lifecycle below
+> describe the system **as built**; where the original Mode A target
+> design differs (notably diff/patch updates), the difference is called
+> out explicitly.
 
 ## Overview
 
@@ -26,19 +27,20 @@ in sync with Python-side component state over a persistent connection.
 - **ASGI server:** Starlette, served by Uvicorn. FastAPI is not a dependency;
   the app object is a standard ASGI callable, so Zolvane apps can be mounted
   inside larger Starlette or FastAPI applications.
-- **Modules (as built in Phase 2):**
-  - `zolvane.app` — `App` (page registration, rendering) and `Page` (the
-    per-render builder with `heading` / `text` / `button` / `text_input`).
+- **Modules (as built):**
+  - `zolvane.app` — `App` (page registration, rendering, app theme) and
+    `Page` (the per-render builder: the full Phase 3 component library —
+    containers, typography/display, inputs, buttons, feedback, modals).
   - `zolvane.session` — `Session` and `SessionStore`: per-session state,
-    input values, UI tree and handler registry; secure random ids and idle
-    expiry.
+    input values and specs, modal visibility, the one-shot effects queue,
+    UI tree and handler registry; secure random ids and idle expiry.
   - `zolvane.server` — Starlette app factory `create_app(...)`: HTTP
     session endpoints, the WebSocket event endpoint, event-message
-    validation and dispatch, static frontend serving.
+    validation, typed change-value coercion and dispatch, static frontend
+    serving.
   - `zolvane.cli` — `zolvane run app.py` (module loader + uvicorn).
-  - Planned for later phases: `zolvane.components` (the full component
-    library, Phase 3), a diff/patch engine (Phase 4), SSE streaming
-    (Phase 4).
+  - Planned for later phases: a diff/patch engine (Phase 4), SSE
+    streaming (Phase 4).
 - **Validation:** incoming WebSocket messages are parsed as JSON and
   validated field by field in `zolvane.server.validate_event_message`
   (plain checks in Phase 2; no client data is ever `eval`/`exec`'d).
@@ -67,19 +69,42 @@ in sync with Python-side component state over a persistent connection.
 - **Client → server events:** WebSocket messages of the form
   `{"type": "event", "element_id": "el-2", "event": "click"}` or
   `{"type": "event", "element_id": "el-3", "event": "change",
-  "value": "Ada"}`. Element ids are index-based in builder call order
-  (`el-0`, `el-1`, ...), stable across re-renders. Event handlers are
-  stored server-side per session in a registry rebuilt on each render;
-  callables are never serialised into the tree.
+  "value": "Ada"}`. Event handlers are stored server-side per session in
+  a registry rebuilt on each render; callables are never serialised into
+  the tree.
+- **Element identity:** by default ids are index-based in builder call
+  order (`el-0`, `el-1`, ...), stable across re-renders of the same
+  builder path — but conditional elements can shift them (ADR 0005 (c)).
+  Since Phase 3 any interactive element accepts `key=`: its id is then
+  `key-<key>`, immune to shifts, and its stored input value and handler
+  binding travel with the key. Keyed elements do not consume positional
+  indices.
 - **Server → client updates:** after an event runs, the server re-runs the
-  page builder for that session and replies `{"type": "tree", "tree": ...}`
-  with the **complete new tree** (full replacement). Fine-grained
-  diffing/patching is a Phase 4 goal — it does not exist in Phase 2.
-- **Text input semantics:** a `change` event first stores the new value in
+  page builder for that session and replies
+  `{"type": "tree", "tree": ..., "effects": [...]}` with the **complete
+  new tree** (full replacement). Fine-grained diffing/patching is a
+  Phase 4 goal — it does not exist yet.
+- **Effects channel (Phase 3):** one-shot side effects ride along with a
+  tree reply in its `effects` list. The only effect type today is
+  `{"type": "toast", "message": ..., "variant": ...}`, queued by
+  `page.toast(...)` during a builder run or a handler. Effects are
+  drained into exactly one reply — the one ending the current dispatch
+  (or the session-creation reply) — and never repeated. The frontend
+  renders toasts in a dismissible `aria-live` region.
+- **Input semantics:** a `change` event first stores the new value in
   the session, then the page is re-rendered (so handler closures see the
   fresh value), then the element's `on_change` handler (if any) runs, and
-  the page is re-rendered again before the reply is sent. The frontend
-  commits `change` on blur or Enter, not per keystroke.
+  the page is re-rendered again before the reply is sent. Text-like
+  inputs commit on blur or Enter, not per keystroke; `select`,
+  `checkbox` and `slider` commit immediately on change. Change values
+  are **strings on the wire**; the server coerces and validates them
+  against the element's spec recorded at render time (numbers parse to
+  `int`/`float`, checkbox takes `"true"`/`"false"`, select values must
+  be among the options, slider values clamp into range). An invalid
+  value is a dispatch error and leaves the stored value unchanged.
+- **Modal close events:** a rendered modal registers a `close` handler;
+  the frontend sends `{"event": "close"}` for its close button, a
+  backdrop click, or the Escape key.
 - **Errors:** unknown sessions/elements, malformed messages and handler
   exceptions are answered with `{"type": "error", "message": ...}`; the
   WebSocket and the server stay alive. Handler tracebacks are logged
@@ -90,6 +115,45 @@ in sync with Python-side component state over a persistent connection.
   on WebSocket close it retries with backoff (3 attempts) and, failing
   that, restores the session's current tree via
   `GET /api/sessions/{session_id}/tree`.
+
+## UI trees, containers and theming (Phase 3)
+
+- **Tree shape:** a node is `{"type", "id", "props"}`; container nodes
+  additionally carry `"children": [node, ...]`. The tree root is
+  `{"type": "page", "theme": <app theme>, "children": [...]}`. The
+  frontend renderer is recursive and generic over node types.
+- **Containers:** `page.row()` / `column()` / `card()` / `grid()` /
+  `modal()` are context managers. The `Page` keeps a stack of children
+  lists; entering a container pushes its `children`, so nested builders
+  attach to the innermost open container. (A container's node is created
+  when the method is *called*, so the inner container must be called
+  after the outer one is entered — plain nested `with` blocks.)
+  A closed modal builds its children into a sink list: the builder code
+  runs uniformly on every render, but nothing reaches the tree. The
+  modal node itself consumes a positional element id in both the open
+  and the closed state, so toggling a modal never shifts the ids — or
+  the stored input values and handler bindings — of its children or of
+  any element after it (positional ids stay stable across modal
+  toggles; covered by a regression test).
+- **Modal state:** visibility lives in `session.modals` (framework
+  state, deliberately not in the user's `page.state` dict), flipped by
+  `page.open_modal(id)` / `page.close_modal(id)` — typically from button
+  handlers — or by the built-in `close` event.
+- **Theming:** `ui.App(theme="system" | "light" | "dark")` sets the
+  initial theme, carried on the tree root. The frontend resolves it as:
+  the visitor's stored choice (`localStorage`, set by the built-in
+  sun/moon toggle in the app shell) wins; otherwise the app theme
+  applies, with `"system"` following `prefers-color-scheme`. The active
+  theme is the `data-theme` attribute on the document root; every
+  component is styled purely from `--zv-*` tokens, and both themes
+  define the complete colour/shadow token set (enforced by a styling
+  test). Layout is responsive: rows stack and grids collapse to one
+  column under a 640px breakpoint.
+- **Styling hooks:** any element accepts `classes=` (extra class names)
+  and `style=` (a dict of kebab-case CSS properties), serialised into
+  props and applied by the renderer. They are optional — the default
+  theme is designed to look complete without them, and no Tailwind
+  classes are ever required from Python.
 
 ## Session handling (as built in Phase 2)
 
