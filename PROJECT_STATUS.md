@@ -1,18 +1,20 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-01 (Phase 3 + independent-review fixes)_
+_Last updated: 2026-12-01 (Phase 4)_
 
 ## Current phase
 
-**Phase 3 — Design system & core components: implemented and verified.**
-The design-token system is complete for both themes, the core component
-library is built on the frozen v1 API (additively — ADR 0006), and the
-gallery example exercises every component interactively. The independent
-Phase 3 review returned *APPROVE WITH FIXES* (one blocker); all fixes are
-applied and regression-tested (see the review-fixes milestone below).
-Remaining open items carried from Phase 2: a real-browser end-to-end run
-(no browser in the development environment) and pushing to GitHub (a
-separate step — Phase 3 below is prepared locally, not yet pushed).
+**Phase 4 — Interactivity & state: implemented and verified.** The
+opt-in protocol-2 patch protocol, forms & validation, file upload,
+SSE streaming with generator/async handlers, the deferred tabs /
+sidebar / dataframe components and built-in charts are built on the
+frozen v1 API (additively — ADR 0007) and verified end to end,
+including live checks of the three new examples against real uvicorn
+servers. All Phase 1–3 tests keep passing (protocol 1 is the
+compatibility guarantee). Remaining open items carried from Phase 2:
+a real-browser end-to-end run (no browser in the development
+environment) and pushing to GitHub (a separate step — Phases 2–4 are
+prepared locally, not yet pushed).
 
 ## Completed milestones
 
@@ -115,6 +117,101 @@ separate step — Phase 3 below is prepared locally, not yet pushed).
     times yields exactly 20 drained effects in tests).
   - **ROADMAP honesty:** the Phase 3 header now marks tabs/sidebar and
     dataframe as deferred, matching its status note.
+- **Phase 4 interactivity & state (ADR 0007)** — additive extensions to
+  frozen v1 (counter/greeting/gallery examples run unmodified;
+  protocol-1 behaviour byte-identical):
+  - **Patch protocol (protocol 2, opt-in):** session creation accepts
+    `"protocol": 2`; a recursive id-matched tree differ
+    (`zolvane.differ`) produces `update_props` (changed props only) /
+    `replace` / `insert` / `remove` ops, and the server replies with a
+    patch only when it encodes smaller than the tree reply — otherwise
+    (including sibling reorders and root changes) it falls back to the
+    full tree. The frontend applies patches to its local tree copy
+    (`applyPatch`, vitest-covered for every op incl. nested children).
+    **Measured budget:** on a 322-node tree where one text node
+    changes, the patch reply is **110 bytes** vs **31,364 bytes** for
+    the full-tree reply — **0.35%** of the tree size (Phase 4 budget:
+    ≤ 10%), enforced by an automated test.
+  - **Forms & validation:** `page.form(on_submit=...)` +
+    `page.submit_button(...)`; `validate=` on text_input / textarea /
+    number_input / select plus the `zolvane.validators` module
+    (`required`, `min_length`, `max_length`, `email`, `number_range`),
+    exported as `ui.validators`. Submit stores the collected values,
+    validates server-side, and calls `on_submit` only when all fields
+    pass; errors attach as node `error` props and render under the
+    field (`aria-invalid`, `role="alert"`); a later `change`
+    re-validates the edited field.
+  - **File upload:** `page.file_upload(...)` → in-memory
+    `UploadedFile` (`name`/`size`/`content_type`/`read()`/`text()`);
+    multipart POST `/api/sessions/{id}/upload` enforced against the
+    render-time spec (size → 413, accept list → 400, unknown session →
+    404); bytes are held in session memory — never persisted or
+    written to a path by the framework (the multipart transport may
+    transiently spool large parts to a temp file while parsing) — and
+    drop with the session; the follow-up `change` event flows through
+    normal dispatch.
+    (`python-multipart` added as a runtime dependency.)
+  - **Streaming & handler kinds:** dispatch is async
+    (`dispatch_event_async`; the sync `dispatch_event` remains as a
+    compatibility wrapper). Coroutine handlers are awaited. Generator
+    handlers (`page.button(..., on_click=gen, stream_into="key")`)
+    run in a background task — the sync generator executes in a worker
+    thread so it never blocks the event loop — appending chunks to the
+    session's stream buffer and publishing them on the SSE channel
+    `GET /api/sessions/{id}/events` (`event: stream` with
+    `{"key", "chunk", "text"}`), finishing with a re-render +
+    `event: refresh`. `page.stream_output(key)` renders the buffer,
+    so streamed text survives reconnects. Async generator handlers are
+    rejected with a clear dispatch error.
+  - **Deferred Phase 3 components:** `page.tab_group()`/`page.tab()`
+    (active index in session framework state; inactive tabs sink-built
+    for id stability), `page.sidebar()` (frontend shell splits it
+    into an `<aside>` beside the main column), `page.dataframe(...)`
+    (server-side sort + pagination on `table` semantics; state keyed
+    by element id — no leakage across dataframes or sessions, tested).
+  - **Built-in charts:** `page.chart("bar"|"line", data)` — minimal,
+    dependency-free inline SVG with `role="img"`, an aria-label data
+    summary and a visually hidden data table; data validated
+    server-side (non-empty, finite numeric values).
+  - **Loading state (frontend-only):** a clicked button is disabled
+    with `aria-busy` and a spinner while its reply is outstanding.
+  - **Examples:** `examples/streaming.py` (fake AI generator, word by
+    word), `examples/form.py` (validated signup), `examples/upload.py`
+    (text-file upload preview) — all driven live in verification.
+- **Phase 4 independent-review fixes** (verdict: APPROVE WITH FIXES,
+  one Blocker — all items implemented and regression-tested):
+  - **B1 (Blocker):** the differ now builds id→parent maps for both
+    trees; an element that moved to a *different parent* falls back
+    to a full tree instead of being diffed in place (which corrupted
+    the client's tree).
+  - **S6:** duplicate ids *anywhere* in a tree (not just among
+    siblings) fall back to a full tree.
+  - **S1:** the upload "never touches disk" claim was false above
+    ~1 MB (Starlette's multipart parser spools large parts to a temp
+    file) — reworded everywhere to the accurate claim: bytes are held
+    in session memory and never persisted or written to a path *by
+    the framework*; the transport may transiently spool.
+  - **S2:** upload size is enforced in two layers — a Content-Length
+    pre-check (element `max_bytes` + 64 KB multipart overhead) rejects
+    oversize bodies *before* parsing; the post-read check remains the
+    backstop for chunked bodies.
+  - **S3:** `accept=` is documented as a hint-level check (filename
+    extension + client-asserted content type, no content sniffing —
+    not a security boundary), and `UploadedFile.name` as
+    attacker-controlled metadata that must never be used as a
+    filesystem path unsanitised.
+  - **S4:** a streaming generator that raises now publishes an SSE
+    `error` event (`{"key", "message"}`, generic — no traceback)
+    before the closing `refresh`; the frontend shows it in the error
+    banner, the partial buffer is not treated as final, and the
+    session stays usable.
+  - **S5:** change-validation is gated as documented — a field's
+    validator runs on `change` only once the field has been validated
+    before (an error state, or a submit attempt on its form, tracked
+    per session). Before any submit attempt, changing a field
+    produces no validation error.
+  - **Nit:** session-creation `protocol` must be exactly the int 1
+    or 2 — `2.0` and `True` are now rejected with 400.
 
 ## Test status
 
@@ -122,16 +219,21 @@ Verified locally on 2026-12-01 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **110 passed** (90 Phase 1–3 + 20 new review-fix regression tests; unit + integration + real-server e2e) |
+| Python tests | `pytest` | ✅ **181 passed** (167 Phase 1–4 + 14 Phase 4 review-fix regressions: 9 unit, 4 integration, 1 real-server stream-failure check) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
-| Type check | `mypy src` (strict) | ✅ no issues in 5 source files |
+| Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
 | Build | `python -m build` | ✅ wheel + sdist built (`zolvane-0.1.0.dev0-py3-none-any.whl`, `.tar.gz`) |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
-| Frontend tests | `npx vitest run` | ✅ **15 passed** (14 Phase 1–3 + 1 review-fix: modal focus moves into the dialog on open and is restored on close) |
-| Frontend build | `npx vite build` | ✅ built (`dist/index.html` + JS 235.11 kB / CSS 10.56 kB) |
+| Frontend tests | `npx vitest run` | ✅ **33 passed** (15 Phase 1–3 + 9 patch/applyStreamText + 9 Phase 4 renderer) |
+| Frontend build | `npx vite build` | ✅ built (`dist/index.html` + JS 243.52 kB / CSS 12.97 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Live check | `zolvane run examples/gallery.py` + httpx + real WebSocket | ✅ re-run after the review fixes with the same results: session tree contained all 19 expected node types (modal correctly absent while closed) with `theme: "system"`; select change `Jupiter` updated the summary text; the success-toast click reply carried exactly `effects: [{toast, "Saved successfully.", success}]` and the next reply carried none; the open-modal click reply contained the dialog with empty effects; the `close` event removed it |
+| Patch budget | differ test on a 322-node tree, one text change | ✅ patch reply **110 B** vs tree reply **31,364 B** = **0.35%** (budget ≤ 10%) |
+| Live check (a) | `zolvane run examples/streaming.py` + httpx SSE + real WebSocket | ✅ subscribed to `/events`, clicked Generate: all 22 `stream` events arrived in order with the accumulated `text` growing word by word, then a `refresh` event; the final `GET tree` stream_output text equals the full answer |
+| Live check (b) | `zolvane run examples/form.py` + real WebSocket | ✅ invalid submit → reply tree carried `error` on exactly the name and email nodes, `effects: []` and no summary (on_submit NOT called); corrected submit → success toast effect and the `Welcome, Ada! (ada@example.com), age 18.` summary |
+| Live check (c) | `zolvane run examples/upload.py` + httpx multipart POST | ✅ 200 with metadata; the tree shows `notes.txt — 20 bytes (text/plain)` and the server-side preview `First characters: 'hello zolvane upload'` — i.e. the Python-side `UploadedFile` bytes match what was sent |
+| Live check (d) | `zolvane run examples/counter.py`, protocol 2 vs 1 | ✅ protocol-2 click reply is `{"type": "patch"}` with a single `update_props` op (`Count: 1`); protocol-1 (default) click reply is still a full `tree` |
+| Live check (e) | review-fix e2e: a generator yielding 2 chunks then raising, driven over real SSE + WebSocket | ✅ both `stream` events arrived, then one `error` event (`{"key", "message"}`, generic — no exception text anywhere in the payloads), then `refresh`; a subsequent click dispatched normally (`Count: 1`) — the session survived the failed stream |
 
 Phase 3 test inventory: unit — container nesting/tree shape, heading
 levels, display elements, table normalisation, image `alt` required,
@@ -152,6 +254,49 @@ with strict-JSON tree assertions, disabled-input change rejection,
 `table()` mixed-row `ValueError` and ragged-row padding, and the
 20-toast effects cap; plus one vitest for modal focus in/out.
 
+Phase 4 test inventory: unit — the differ (every op kind, nested
+inserts, replace on prop-key change, reorder/theme fallbacks, and the
+measured ≤10% patch-size budget on a 322-node tree), every validator,
+form submit (invalid → errors on the right fields + handler not
+called; valid → handler called + errors cleared; change-after-failure
+re-validation; coercion failure as field error; submit to a
+non-submit element; submit_button outside a form), tabs (only the
+active tab renders; values/ids survive switching), dataframe (sort
+toggle asc/desc, pagination, no state leakage across two dataframes
+or two sessions), chart validation (bad kind, empty/non-finite/bool/
+string values), stream_output buffers, the file_upload return model,
+async handlers awaited, async-generator and sync-dispatch generator
+errors; integration (TestClient + WS) — protocol 1 unchanged,
+protocol 2 patch replies that rebuild the exact server tree under a
+client-side applier, patch→tree fallback when a patch is not smaller,
+invalid protocol 400, the form round-trip over the wire, upload
+round-trip / 413 oversize / 404 unknown session / 400 wrong element
+and wrong type / change-without-upload error, SSE 404 for unknown
+sessions and a 200 event-stream for known ones; real-server e2e —
+the four live checks in the table above; frontend — `applyPatch`
+(every op, nested children, root inserts, input not mutated) and
+`applyStreamText`, form submit DOM value collection, field-error
+rendering (`role="alert"` + `aria-invalid`), tab headers/panels,
+dataframe header buttons + pager, chart SVG accessibility + hidden
+data table, stream_output, sidebar layout split, file-upload
+rendering, and the busy button state.
+
+Phase 4 review-fix regression tests (14 new): unit
+(`tests/unit/test_phase4_review_fixes.py`) — cross-parent moves
+(top-level→card, card→top-level, card→card) fall back, duplicate ids
+under different parents / in nested sibling lists fall back, a
+same-parent nested change still patches, change-before-submit
+produces no validation error, change-after-failed-submit clears and
+re-adds errors, change-after-successful-submit re-validates;
+integration — `protocol` 2.0/True rejected with 400, the upload
+Content-Length pre-check (413 for a small file padded by a huge form
+field, proving rejection happens before parsing; 413 without the
+query parameter; a normal upload via the query-parameter path still
+succeeds); real-server e2e — a generator that yields two chunks then
+raises publishes the SSE `error` event after the stream events (no
+exception text in any event payload) and the session keeps
+dispatching afterwards.
+
 **Browser E2E: still NOT run.** No browser or Playwright is installed in
 the development environment. "Both themes" and "mobile + desktop
 layouts" are therefore verified at the level of token-parity styling
@@ -166,8 +311,13 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Known limitations
 
-- **Full-tree re-render on every event** — no diffing/patching yet
-  (Phase 4). Handler registries are rebuilt per render.
+- **Builders still re-render the whole page per event** — Phase 4's
+  patching is a transport optimisation (protocol 2, opt-in), not a
+  change to the execution model: handler registries are rebuilt per
+  render, and protocol-1 sessions still receive full trees. The
+  differ falls back to a full tree for structural cases it does not
+  handle (sibling reorders, root theme/type changes, prop key sets
+  changing on container nodes it cannot express, duplicate ids).
 - **In-process sessions only** → single-worker deployment; sessions expire
   after 30 idle minutes and are **not persisted** across restarts.
 - **Sessions are bearer capabilities** — whoever holds a session id owns
@@ -198,10 +348,34 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 - **Modal focus management is partial**: focus moves into the dialog on
   open and is restored to the previously focused element on close, but
   there is no full focus trap yet — that is Phase 6 a11y scope.
-- No tabs/sidebar components yet (deferred from the original Phase 3
-  list; layout primitives cover MVP layouts — tabs are a Phase 4
-  candidate). No dataframe component (Phase 3 listed `table`/
-  `dataframe`; `table` covers plain data display for now).
+- **Streaming completion is a tree re-fetch, not a patch:** when a
+  generator finishes, SSE subscribers get a `refresh` event and the
+  frontend re-fetches the whole tree (deliberate simplicity — ADR
+  0007). Stream buffers are per-session server state and are lost
+  with the session; a second click on a generator button appends to
+  the same buffer (there is no clear/reset API yet).
+- **Uploads are memory-resident and bounded per element** by
+  `max_bytes` (default 5 MB), but there is no per-session total
+  upload quota yet; the session-creation cap / rate limiting from the
+  security posture below remains Phase 6 work.
+- **Stream buffers are unbounded and generator tasks are not
+  cancellable:** a stream's accumulated text grows without a cap for
+  as long as its generator runs, and once started a generator task
+  runs to completion (or failure) — disconnecting the client does
+  not stop it. Buffer caps and task cancellation are Phase 6
+  hardening items.
+- **Idle SSE connections postpone session expiry:** the events
+  channel's ~15 s keep-alive touches the session, so a session with
+  an open (even idle) SSE connection does not expire. This is known
+  behaviour; Phase 6 hardening will revisit whether keep-alives
+  should count as activity.
+- **Forms:** one `validate=` callable per field (chain manually for
+  several checks); cross-field validation is app code in `on_submit`
+  (which cannot itself attach field errors in this version — it can
+  only toast/state-message). File inputs inside a form are not part
+  of the submit `values` (uploads travel via the upload endpoint).
+- Built-in charts are intentionally minimal (bar/line, no axes
+  labels, legends or tooltips); richer charting is a later phase.
 - The public API is **frozen as v1** (ADR 0005) with the additive
   Phase 3 extensions recorded in ADR 0006; changes to frozen
   signatures/semantics need a new ADR.
@@ -211,7 +385,7 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 1. Browser E2E test once a browser/Playwright is available (also closes
    the visual both-themes / responsive-layout verification honestly).
-2. Push Phases 2–3 to `mohsinali629/zolvane` (separate step), and complete
+2. Push Phases 2–4 to `mohsinali629/zolvane` (separate step), and complete
    the two pending Phase 1 manual uploads (CI workflow, package-lock).
-3. Phase 4: interactivity & state (fine-grained reactivity, forms &
-   validation, file upload, SSE streaming, charts).
+3. Phase 5: CLI, packaging & deployment (wheel bundles the built
+   frontend, `zolvane run` hardening, deployment guides).
