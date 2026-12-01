@@ -1,4 +1,43 @@
 # Zolvane examples
 
-Example apps will land here starting with the Phase 2 vertical slice
-(counter app and form app). Nothing here is runnable yet.
+Two runnable Phase 2 examples:
+
+| File | What it shows |
+| ---- | ------------- |
+| `counter.py` | Per-session state + button events: every browser session gets its own counter. |
+| `greeting.py` | Text input + button: type a name, commit it (Enter or click elsewhere), click "Say hello". |
+
+## Run an example
+
+From the repository root, in a Python environment with Zolvane installed
+in editable/development mode:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Build the browser frontend once (Node is needed only for this
+framework-development step — never to run a packaged app):
+
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+```
+
+Then serve an example:
+
+```bash
+zolvane run examples/counter.py            # or examples/greeting.py
+```
+
+Open <http://127.0.0.1:8000> in your browser. Useful flags:
+`zolvane run examples/counter.py --host 127.0.0.1 --port 8000`.
+
+If the frontend has not been built, the server still runs and answers the
+JSON/WebSocket API, but `/` serves a placeholder page explaining how to
+build the frontend instead of the styled UI.
+
+Open the same URL in a second browser (or a private window) to see session
+isolation: each session's counter and greeting are independent.
