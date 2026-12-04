@@ -41,6 +41,24 @@ jobs:
       - name: Test (pytest)
         run: pytest
 
+      # The WCAG contrast check is part of the pytest suite above; it
+      # runs again by name so a contrast regression is visible at a
+      # glance in the job log (Phase 6).
+      - name: Contrast check (WCAG token pairs)
+        run: pytest tests/unit/test_contrast.py -v
+
+      # Benchmark SMOKE only (Phase 6): tiny parameters, asserting
+      # just that the benchmark completes end to end. No timing
+      # thresholds are asserted — CI runners are shared and timing
+      # assertions there would be flaky and meaningless. Real
+      # measured figures live in docs/PERFORMANCE.md.
+      - name: Benchmark smoke (no timing assertions)
+        run: >-
+          python benchmarks/benchmark.py
+          --sessions 3 --clicks 2
+          --concurrent-sessions 3 --concurrent-clicks 2
+          --memory-sessions 5
+
       - name: Build distributions
         run: python -m build
 
