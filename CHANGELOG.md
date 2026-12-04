@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 6 quality, security, accessibility, performance**
+  (recorded in ADR 0009; threat model in `docs/THREAT_MODEL.md`):
+  - **Resource caps on `App(...)`** (keyword-only, server-enforced):
+    `max_sessions=1000` (creation beyond the cap → 503, expired
+    sessions reaped before counting), `max_upload_bytes_per_session=
+    50_000_000` (an upload crossing the session's total held bytes →
+    413; replacing a file frees its old bytes),
+    `max_stream_chars=1_000_000` (the crossing chunk is truncated and
+    the stream ends with the SSE `error` event),
+    `max_concurrent_streams=4` (extra stream starts refused with an
+    SSE `error` event).
+  - **Security headers on every HTTP response:**
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+    and a Content-Security-Policy the app verifiably works under
+    (`script-src 'self'` — no inline scripts; `style-src 'self'
+    'unsafe-inline'` for React style attributes; `img-src 'self'
+    data:`; `frame-ancestors 'self'`; see ADR 0009).
+  - **WebSocket origin check:** a handshake whose `Origin` does not
+    match `Host` is rejected (1008) before accept; a missing `Origin`
+    (non-browser clients) is allowed.
+  - **`docs/THREAT_MODEL.md`** — assets, actors, trust boundaries, the
+    bearer-session model and its consequences, mitigations, and what
+    is explicitly out of scope (authentication, TLS and network rate
+    limiting are deployer responsibilities).
+  - **Measured performance:** `benchmarks/benchmark.py` (real server:
+    session creation, WS round-trips for both protocols, 50
+    concurrent sessions, tracemalloc memory per session) with results
+    and method in `docs/PERFORMANCE.md` — on the dev sandbox:
+    creation ~1.9 ms mean, round-trip ~1 ms, ~600 clicks/s at 50
+    concurrent sessions, ~25 KiB traced state per gallery session.
+  - **CI:** an explicit WCAG contrast step and a benchmark smoke step
+    (tiny parameters, completion only — no timing assertions).
+
 - **Phase 5 CLI, packaging & deployment** (recorded in ADR 0008):
   - **Wheel bundles the built frontend:** a hatchling custom build
     hook (`hatch_build.py`, wheel-target only) runs `npm ci && npm
@@ -53,6 +86,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ZOLVANE_PACKAGING_TESTS=1` (slow — real builds).
 
 ### Fixed
+
+- **Phase 6 independent-review fixes** (no frozen v1 behaviour changed):
+  - **Malformed WebSocket `Origin` no longer crashes the handshake:**
+    an Origin that `urlsplit` cannot parse (e.g. `http://[::1`)
+    raised `ValueError` out of the WebSocket endpoint; it is now
+    treated as an origin mismatch and refused cleanly (close 1008
+    before accept). Covered by a new integration test and a
+    real-server probe (handshake refused, no server traceback).
+  - **Capped-stream event consistency:** when a stream hit
+    `max_stream_chars`, the final `stream` event published the full
+    untruncated chunk next to the truncated `text`; it now publishes
+    only the chunk portion that survived truncation, so
+    `{key, chunk, text}` stays consistent.
+  - **Failed initial render frees its session-cap slot:** session
+    creation discards the just-created session when the first render
+    raises, instead of leaving it live (and counted against
+    `max_sessions`) until idle expiry.
+  - **Contrast check covers metric deltas:** the four metric-delta
+    direction pairs (success/danger on surface and raised surface,
+    both themes) were added to the computed WCAG check — 25 pairs,
+    all ≥ 4.5:1.
+  - **`theme-init.js` comment** corrected to reference
+    `src/theme.tsx` (was `src/theme.ts`).
+
+- **Phase 6 accessibility & frontend fixes:**
+  - **Modal focus trap:** Tab/Shift+Tab now cycle inside the open
+    dialog, and Escape closes only the **topmost** modal when several
+    are open (previously every open modal's Escape listener fired and
+    one press closed them all). Focus restore to the opener is
+    unchanged.
+  - **Error toasts are assertive:** error-variant toasts render
+    `role="alert"` (implicit `aria-live="assertive"`); info/success
+    stay polite `role="status"`.
+  - **Theme flash:** a tiny external boot script (`theme-init.js`,
+    loaded in `<head>`) sets `data-theme` from the stored choice / OS
+    preference before first paint; `data-theme="light"` in
+    `index.html` is now only the no-JavaScript fallback. The script
+    is external so the CSP needs no inline-script exception.
+  - **`prefers-reduced-motion`:** spinner animation and the
+    progress-bar transition are disabled under the media query.
+  - **Metric delta colouring:** positive deltas render in the success
+    colour, negative in danger, zero/unparseable in neutral muted —
+    previously every delta was success-green.
+  - **`styleFor` custom properties:** `--*` style keys are passed
+    through verbatim (kebab-to-camel conversion corrupted them), and
+    non-string style values are ignored rather than coerced.
+  - **DraftInput double-fire:** an Enter commit followed by a blur
+    before the server's reply landed sent the same `change` twice
+    (running `on_change` twice); the duplicate is now suppressed.
+  - **WCAG contrast:** the light theme's `--zv-color-warning` token
+    was darkened `#b25e09` → `#9c5206` after the new computed
+    contrast check found warning badge text at 4.02:1 (< 4.5:1 AA);
+    all 21 checked text pairs in both themes now pass ≥ 4.5:1.
+  - **SSE keep-alives no longer postpone session expiry:** the
+    events channel's keep-alive comments do not touch the session;
+    expiry is driven by real activity only (previously an idle SSE
+    connection kept its session alive forever).
 
 - **Phase 5 independent-review fixes** (no frozen v1 behaviour changed):
   - **Staged frontend is validated before inclusion (S1):** the
