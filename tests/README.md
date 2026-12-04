@@ -13,6 +13,17 @@
   under real uvicorn in a subprocess and drives it over real HTTP +
   WebSocket. This is not a browser test; no browser/Playwright is
   available in the development environment yet (see PROJECT_STATUS.md).
+- `packaging/` — wheel/sdist tests (Phase 5): the wheel bundles the
+  frontend, a wheel build without Node fails loudly, the sdist builds
+  without Node, and the headline test installs the wheel in a fresh
+  venv and serves the counter + greeting examples with Node removed
+  from the server process's PATH. Slow (real builds) — skipped unless
+  `ZOLVANE_PACKAGING_TESTS=1` is set; the CI packaging job sets it.
 
 Run everything with `pytest` from the repository root (after
 `pip install -e ".[dev]"`).
+
+Note: `/tmp` in the development sandbox is a small (512 MB) tmpfs.
+The packaging tests create venvs and isolated build environments, so
+run them with `TMPDIR` pointed at a roomier disk, e.g.
+`TMPDIR=$HOME/workspace/.tmp-packaging pytest tests/packaging`.
