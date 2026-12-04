@@ -122,7 +122,7 @@ tests. One honest gap: the Dockerfile + compose file are **unverified**
 docs and in PROJECT_STATUS, with no CI Docker job until they are
 verified. Browser E2E remains open with the Phase 2/3/6 item.
 
-## Phase 6 — Quality, security, accessibility, performance
+## Phase 6 — Quality, security, accessibility, performance ✅ (implemented 2026-12-04)
 
 Full test matrix (unit, integration, API contract, session isolation,
 browser E2E, reconnection, packaging, performance, security), threat review,
@@ -131,6 +131,30 @@ a11y audit, measured performance benchmarks published honestly.
 **Acceptance criteria:** all mandatory test categories exist and pass in CI;
 benchmarks measured on stated hardware, not estimated; security review
 findings resolved or documented.
+
+**Status note (2026-12-04):** implemented and verified — the
+accumulated hardening list is closed (ADR 0009): four `App(...)`
+resource caps (live sessions → 503, per-session upload quota → 413,
+stream buffer cap and per-session stream concurrency cap, both
+ending/refusing with the SSE `error` event), security headers with a
+Content-Security-Policy the app verifiably works under, a WebSocket
+Origin/Host check, SSE keep-alives no longer counting as session
+activity, and `docs/THREAT_MODEL.md` (bearer-session model,
+mitigations, deployer responsibilities). Accessibility: full modal
+focus trap with topmost-only Escape, assertive error toasts, the
+theme-flash boot script, `prefers-reduced-motion`, sign-aware metric
+delta colours, `styleFor` custom-property passthrough, the
+DraftInput Enter+blur double-fire fix, and a **computed** WCAG
+contrast check (21 text token pairs × 2 themes, all ≥ 4.5:1; the
+light warning token was darkened to fix the one failure).
+Performance: `benchmarks/benchmark.py` measured a real server
+(gallery): creation ~1.9 ms mean, WS round-trip ~1 ms (both
+protocols), ~600 clicks/s across 50 concurrent sessions, ~25 KiB
+traced state per session — full method and figures in
+docs/PERFORMANCE.md. One criterion remains honestly open: **browser
+E2E** — no browser/Playwright exists in the development environment,
+so the matrix is complete except that row, exactly as in Phases 2–5.
+The Docker example likewise remains unverified (no Docker).
 
 ## Phase 7 — Documentation & examples
 
