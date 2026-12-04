@@ -2,18 +2,45 @@
 
 ``zolvane run app.py [--host 127.0.0.1] [--port 8000]`` loads an app file,
 finds its :class:`zolvane.App` instance and serves it with uvicorn.
+
+Options (Phase 5):
+
+* ``--reload`` — development reload: edits to the app file restart the
+  server automatically (uvicorn's reloader; requires ``watchfiles``,
+  included in ``uvicorn[standard]``).
+* ``--workers N`` — only ``1`` is accepted. Sessions live in process
+  memory, so multi-worker serving would silently split sessions across
+  processes; ``--workers 2`` is refused with a clear error instead of
+  being silently accepted. See ``docs/DEPLOYMENT.md``.
+* ``--open`` — open the app URL in a browser once the server is up.
+* ``--proxy-headers`` — trust ``X-Forwarded-*`` headers from a reverse
+  proxy (only behind a trusted proxy).
+* ``ZOLVANE_HOST`` / ``ZOLVANE_PORT`` environment variables set the
+  defaults for ``--host`` / ``--port``.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
+import socket
 import sys
+import threading
+import time
+import webbrowser
 from pathlib import Path
 
+import zolvane
 from zolvane.app import App
 from zolvane.server import create_app
+
+# The app file path for --reload travels via this env var: uvicorn's
+# reloader re-imports this module in a fresh process and calls
+# :func:`_reload_app`, which re-loads the file — so edits take effect
+# without restarting the command.
+_RELOAD_APP_ENV = "ZOLVANE_RELOAD_APP_FILE"
 
 
 class AppLoadError(Exception):
@@ -51,15 +78,97 @@ def load_app(file_path: str | Path) -> App:
     )
 
 
+def _reload_app():  # type: ignore[no-untyped-def]
+    """ASGI factory for ``--reload`` (see the module docstring)."""
+    path = os.environ.get(_RELOAD_APP_ENV)
+    if not path:
+        raise RuntimeError(
+            "zolvane --reload requires the ZOLVANE_RELOAD_APP_FILE environment variable"
+        )
+    return create_app(load_app(path))
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    """Best-effort check: can we bind ``(host, port)`` right now?"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind((host, port))
+    except OSError:
+        return True
+    return False
+
+
+def _open_browser_when_ready(url: str, host: str, port: int) -> None:
+    """Open ``url`` in a browser once the server answers on ``(host, port)``.
+
+    Runs in a daemon thread so ``zolvane run`` itself is unaffected if
+    no browser is available; failure to open is reported, not fatal.
+    """
+    poll_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+
+    def _poll() -> None:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((poll_host, port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.3)
+        else:
+            print(
+                f"zolvane: server did not come up; not opening {url}",
+                file=sys.stderr,
+            )
+            return
+        try:
+            webbrowser.open(url)
+        except Exception:
+            print(f"zolvane: could not open a browser for {url}", file=sys.stderr)
+
+    threading.Thread(target=_poll, daemon=True).start()
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zolvane", description="Zolvane — Python-first web UI framework"
     )
+    parser.add_argument("--version", action="version", version=f"zolvane {zolvane.__version__}")
     subparsers = parser.add_subparsers(dest="command")
     run_parser = subparsers.add_parser("run", help="serve a Zolvane app file")
     run_parser.add_argument("file", help="path to the app file, e.g. app.py")
-    run_parser.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
-    run_parser.add_argument("--port", type=int, default=8000, help="bind port (default 8000)")
+    run_parser.add_argument(
+        "--host",
+        default=os.environ.get("ZOLVANE_HOST", "127.0.0.1"),
+        help="bind host (default 127.0.0.1; env ZOLVANE_HOST)",
+    )
+    run_parser.add_argument(
+        "--port",
+        type=int,
+        default=os.environ.get("ZOLVANE_PORT", 8000),
+        help="bind port (default 8000; env ZOLVANE_PORT)",
+    )
+    run_parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="reload the server when the app file changes (development only)",
+    )
+    run_parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="worker processes (only 1 is supported: sessions live in "
+        "process memory, so multi-worker serving is refused)",
+    )
+    run_parser.add_argument(
+        "--open",
+        action="store_true",
+        help="open the app URL in a browser once the server is up",
+    )
+    run_parser.add_argument(
+        "--proxy-headers",
+        action="store_true",
+        help="trust X-Forwarded-* headers from a reverse proxy (only behind a trusted proxy)",
+    )
     return parser
 
 
@@ -68,21 +177,65 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit as exc:  # argparse exits on --help / bad arguments
+    except SystemExit as exc:  # argparse exits on --help / --version / bad arguments
         return int(exc.code or 0)
     if args.command != "run":
         parser.print_usage(sys.stderr)
         print("zolvane: error: a command is required (currently only 'run')", file=sys.stderr)
+        return 2
+    if args.workers != 1:
+        print(
+            f"zolvane: error: --workers {args.workers} is not supported: "
+            "sessions live in process memory, so Zolvane runs as a single "
+            "worker process. Multi-worker serving would silently split "
+            "sessions across processes. See docs/DEPLOYMENT.md.",
+            file=sys.stderr,
+        )
+        return 2
+    if not 1 <= args.port <= 65535:
+        print(f"zolvane: error: --port {args.port} is not a valid port (1-65535)", file=sys.stderr)
         return 2
     try:
         app = load_app(args.file)
     except AppLoadError as exc:
         print(f"zolvane: error: {exc}", file=sys.stderr)
         return 1
+    if _port_in_use(args.host, args.port):
+        print(
+            f"zolvane: error: port {args.port} on {args.host} is already in use "
+            "(is another server running there?)",
+            file=sys.stderr,
+        )
+        return 1
     import uvicorn
 
-    print(f"Serving {args.file} at http://{args.host}:{args.port} (Ctrl+C to stop)")
-    uvicorn.run(create_app(app), host=args.host, port=args.port)
+    url_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    url = f"http://{url_host}:{args.port}"
+    print(f"Serving {args.file} at {url} (Ctrl+C to stop)")
+    if args.open:
+        _open_browser_when_ready(url, args.host, args.port)
+    try:
+        if args.reload:
+            os.environ[_RELOAD_APP_ENV] = str(Path(args.file).resolve())
+            uvicorn.run(
+                "zolvane.cli:_reload_app",
+                host=args.host,
+                port=args.port,
+                factory=True,
+                reload=True,
+                reload_dirs=[str(Path(args.file).resolve().parent)],
+                proxy_headers=args.proxy_headers,
+            )
+        else:
+            uvicorn.run(
+                create_app(app),
+                host=args.host,
+                port=args.port,
+                proxy_headers=args.proxy_headers,
+            )
+    except OSError as exc:
+        print(f"zolvane: error: could not start the server: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
