@@ -1,8 +1,9 @@
 # Zolvane Architecture
 
-> Status: Phase 5 (CLI, packaging, deployment built). The backend modules,
-> wire protocol, session handling and rendering lifecycle below
-> describe the system **as built**.
+> Status: Phase 6 (quality, security, accessibility, performance
+> hardening built). The backend modules, wire protocol, session
+> handling and rendering lifecycle below describe the system
+> **as built**.
 
 ## Overview
 
@@ -167,7 +168,12 @@ in sync with Python-side component state over a persistent connection.
   Size is enforced in two layers: a Content-Length pre-check rejects
   an oversize body before it is parsed (limit + 64 KB of multipart
   overhead allowance), and an exact post-read check backstops it for
-  chunked bodies without a Content-Length. The `accept` check is
+  chunked bodies without a Content-Length. **(Phase 6)** A third check
+  enforces the per-session upload quota: the total bytes held across
+  all of a session's uploads may not exceed the app's
+  `max_upload_bytes_per_session` (default 50 MB) — an upload that
+  would cross it gets a 413, and replacing a file on the same element
+  frees its old bytes first. The `accept` check is
   **hint-level only**: it matches the filename extension and the
   client-asserted content type, with no content sniffing — a UX hint,
   not a security boundary; app authors must validate the content of
@@ -176,7 +182,17 @@ in sync with Python-side component state over a persistent connection.
   path without sanitising it first.
 - **Streaming (Phase 4):** `GET /api/sessions/{session_id}/events` is
   an SSE channel (`text/event-stream`; unknown session → 404 before
-  streaming starts; keep-alive comments every ~15 s). A button handler
+  streaming starts; keep-alive comments every ~15 s). **(Phase 6)**
+  Keep-alives do not count as session activity — an idle SSE
+  connection no longer postpones session expiry; real activity
+  (events, tree fetches, uploads, stream progress) does. Stream
+  buffers are capped per key (`max_stream_chars`, default 1M chars:
+  the crossing chunk is truncated to the cap and the stream ends
+  with the SSE `error` event) and at most `max_concurrent_streams`
+  (default 4) generator streams run per session — starting another
+  publishes an `error` event instead. A capped stream's producer
+  thread is told to stop and honours the flag at its next chunk
+  boundary; a thread cannot be killed mid-computation. A button handler
   may be a **generator function** registered with
   `stream_into="key"`: dispatch starts it in a background task — the
   sync generator runs in a worker thread (`asyncio.to_thread`) so it
@@ -255,12 +271,25 @@ in sync with Python-side component state over a persistent connection.
   component is styled purely from `--zv-*` tokens, and both themes
   define the complete colour/shadow token set (enforced by a styling
   test). Layout is responsive: rows stack and grids collapse to one
-  column under a 640px breakpoint.
+  column under a 640px breakpoint. **(Phase 6)** A tiny external boot
+  script (`frontend/public/theme-init.js`, served as
+  `/theme-init.js`) applies the stored/system resolution to
+  `data-theme` during HTML parsing, before first paint, so the page
+  no longer flashes the wrong theme while the bundle loads; token
+  text contrast is verified by a computed WCAG check
+  (`tests/unit/test_contrast.py`, ≥ 4.5:1 for 21 text pairs in both
+  themes — ratios in ADR 0009), and modal dialogs trap keyboard
+  focus (topmost-only Escape) with assertive `role="alert"` error
+  toasts.
 - **Styling hooks:** any element accepts `classes=` (extra class names)
   and `style=` (a dict of kebab-case CSS properties), serialised into
   props and applied by the renderer. They are optional — the default
   theme is designed to look complete without them, and no Tailwind
-  classes are ever required from Python.
+  classes are ever required from Python. **(Phase 6)** The renderer
+  passes CSS custom properties (`--*` keys) through verbatim (React
+  applies them as-is) and ignores non-string style values rather than
+  coercing them — the Python side serialises every value to a string,
+  so a non-string value can only come from a hand-crafted tree.
 
 ## Packaging (Phase 5)
 
@@ -336,6 +365,11 @@ in sync with Python-side component state over a persistent connection.
   `session expired` error and closes the connection instead of
   dispatching the event (an open connection can never outlive its
   session).
+- **(Phase 6)** At most the app's `max_sessions` sessions (default
+  1000) may be live at once; `SessionStore.live_count()` reaps expired
+  sessions before the server compares against the cap. Idle SSE
+  keep-alives do not reset the idle clock — only real activity does
+  (see "Streaming").
 - **Known limitation (documented honestly):** session state is held in
   process memory, so the default deployment is a **single worker process**.
   Multi-worker deployments require a shared external state store, which is
@@ -361,18 +395,43 @@ in sync with Python-side component state over a persistent connection.
 
 ## Security posture
 
+The full threat model is docs/THREAT_MODEL.md; the Phase 6 hardening
+decisions are ADR 0009. Summary:
+
 - **Sessions are bearer capabilities.** A session id is an unguessable
   random token (`secrets.token_urlsafe(32)`), and whoever presents it —
   over HTTP or WebSocket — owns that session: its state, its inputs and
   its event handlers. There is no additional authentication in v1, so a
   leaked session id is a leaked session; ids must be treated like
-  credentials (never logged, never put in URLs that get shared).
-- **Session creation is unauthenticated and uncapped in v1.** Anyone who
-  can reach the server can create sessions (each is cheap and expires
-  after 30 idle minutes, but there is no creation cap or rate limit yet).
-  A creation cap / rate limiting is on the Phase 6 hardening list, and
-  production deployments should put their own authentication and rate
-  limiting in front of Zolvane until then.
+  credentials. Ids travel in API/WebSocket/SSE URLs, so they appear in
+  server/proxy logs — protect those logs, and never share such a URL.
+  The frontend keeps the id in `sessionStorage` (dies with the tab).
+- **Session creation is unauthenticated but capped (Phase 6).** Anyone
+  who can reach the server can create sessions, but at most the app's
+  `max_sessions` (default 1000) may be live at once; creation beyond
+  the cap returns HTTP 503, and expired sessions are reaped before
+  counting. There is still no request *rate* limiting in the
+  framework — production deployments should put their own
+  authentication and rate limiting in front of Zolvane.
+- **Resource caps (Phase 6, ADR 0009):** four `App(...)` limits bound
+  what unauthenticated clients can make the single process hold —
+  live sessions, total upload bytes per session, stream buffer
+  characters per key, and concurrent streams per session (defaults in
+  ADR 0009's table).
+- **Security headers (Phase 6):** `create_app` wraps the Starlette app
+  in an ASGI middleware that sets `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer` and a Content-Security-Policy
+  (`default-src 'self'`, `script-src 'self'` with no inline scripts,
+  `style-src 'self' 'unsafe-inline'` for React style attributes,
+  `img-src 'self' data:`, `connect-src 'self'`, `object-src 'none'`,
+  `base-uri 'self'`, `frame-ancestors 'self'`, `form-action 'self'`)
+  on every HTTP response. The theme boot script is an external
+  same-origin file (`theme-init.js`) precisely so `script-src` needs
+  no `'unsafe-inline'`.
+- **WebSocket origin check (Phase 6):** a handshake whose `Origin`
+  header is present and does not match `Host` is rejected (1008)
+  before accept — cross-site WebSocket hijacking defence-in-depth.
+  A missing `Origin` (non-browser clients) is allowed.
 - Secure defaults: dev server binds to localhost; production guidance
   (TLS termination at the proxy, `--proxy-headers` only behind a
   trusted proxy, auth/rate-limiting in front) is in
