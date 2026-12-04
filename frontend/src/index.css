@@ -29,7 +29,7 @@
   --zv-color-on-accent: #ffffff;
   --zv-color-success: #18794e;
   --zv-color-success-soft: #e3f2e9;
-  --zv-color-warning: #b25e09;
+  --zv-color-warning: #9c5206;
   --zv-color-warning-soft: #f9ecdc;
   --zv-color-danger: #c62f3b;
   --zv-color-danger-hover: #a92531;
@@ -320,7 +320,21 @@ body {
 
 .zv-metric-delta {
   font-size: var(--zv-font-size-sm);
+}
+
+/* Delta direction (Phase 6): positive reads as a gain, negative as a
+   loss, and zero/unparseable stays neutral — previously every delta
+   was success-green regardless of sign. */
+.zv-metric-delta-up {
   color: var(--zv-color-success);
+}
+
+.zv-metric-delta-down {
+  color: var(--zv-color-danger);
+}
+
+.zv-metric-delta-flat {
+  color: var(--zv-color-text-muted);
 }
 
 .zv-image {
@@ -770,6 +784,20 @@ body {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---- Reduced motion -------------------------------------------------------- */
+
+/* Visitors who ask their OS for reduced motion get no spinner
+   animation and no progress-bar transition (Phase 6 a11y). */
+@media (prefers-reduced-motion: reduce) {
+  .zv-spinner {
+    animation: none;
+  }
+
+  .zv-progress-bar {
+    transition: none;
+  }
 }
 
 /* ---- Responsive ------------------------------------------------------------ */
