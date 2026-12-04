@@ -1,0 +1,14 @@
+# Keep the Docker build context small; the frontend is rebuilt in the
+# Node stage and the Python stage installs from source.
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+frontend/node_modules
+frontend/dist
+dist/
+build/
+*.egg-info
