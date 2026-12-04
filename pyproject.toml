@@ -54,6 +54,21 @@ Issues = "https://github.com/mohsinali629/zolvane/issues"
 [tool.hatch.build.targets.wheel]
 packages = ["src/zolvane"]
 
+# Custom build hook (hatch_build.py): builds the React frontend with
+# Node at wheel-build time and stages it as src/zolvane/static/ inside
+# the wheel, so app authors never need Node. The hook fails loudly when
+# Node is absent and no pre-built frontend is staged — a wheel must
+# never silently ship without a frontend. Scoped to the wheel target
+# only: building an sdist needs no Node (it carries the frontend source
+# + lockfile, and the wheel built from it runs the hook then).
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+# The wheel-build staging directory is never part of the sdist; the
+# sdist carries the frontend source instead (see the hook docstring).
+exclude = ["src/zolvane/static"]
+
 [tool.ruff]
 target-version = "py310"
 line-length = 100
