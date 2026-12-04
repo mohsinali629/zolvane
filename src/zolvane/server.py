@@ -27,6 +27,9 @@ Wire protocol (Phase 2, as built):
 * ``GET /`` (and any other non-API path) serves the built frontend from
   ``frontend/dist`` when it exists, and otherwise a placeholder page that
   explains how to build it — never a blank page.
+* ``GET /health`` returns ``{"status": "ok"}`` — a liveness check for
+  reverse proxies, systemd and Docker healthchecks (Phase 5). It answers
+  even when the frontend is not built; it does not check session health.
 
 Phase 4 additions:
 
@@ -907,7 +910,11 @@ def create_app(
                 return FileResponse(candidate)
         return FileResponse(dist / "index.html")
 
+    async def health(request: Request) -> Response:
+        return JSONResponse({"status": "ok"})
+
     routes: list[Route | WebSocketRoute | Mount] = [
+        Route("/health", health, methods=["GET"]),
         Route("/api/sessions", create_session, methods=["POST"]),
         Route("/api/sessions/{session_id}/tree", get_tree, methods=["GET"]),
         Route("/api/sessions/{session_id}/upload", upload_file, methods=["POST"]),
