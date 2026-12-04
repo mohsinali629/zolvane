@@ -18,7 +18,13 @@ dialogs, ``key=`` element identity and light/dark theming. Phase 4 adds
 interactivity & state: an opt-in patch protocol (protocol 2), forms
 with validation (``zolvane.validators``), file upload, SSE streaming
 with generator handlers, tabs/sidebar, a sortable/paginated dataframe
-and built-in charts.
+and built-in charts. Phase 5 adds packaging (the wheel bundles the
+frontend) and deployment support. Phase 6 adds hardening: resource
+caps on ``App`` (``max_sessions``, ``max_upload_bytes_per_session``,
+``max_stream_chars``, ``max_concurrent_streams``), security headers
+with a Content-Security-Policy, a WebSocket origin check, and
+accessibility fixes (modal focus trap, assertive error toasts, WCAG
+token contrast) — see docs/THREAT_MODEL.md and ADR 0009.
 """
 
 from zolvane import validators
