@@ -7,10 +7,11 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** Phase 1 — engineering foundation. The runtime is not built yet;
-> the quickstart below becomes real in Phase 2.
+> **Status:** Phase 5 — CLI, packaging & deployment complete. The runtime,
+> components, forms, streaming and packaging are built and verified;
+> see [Project status](PROJECT_STATUS.md).
 
-## Features (planned)
+## Features
 
 - **Pure Python API** — describe your UI in Python; Zolvane renders a modern
   React frontend for you.
@@ -25,12 +26,44 @@ pre-built and ships inside the Python package.
 - **Session isolation by construction** — per-session state is never stored
   in process-global mutable containers.
 
-## Quickstart (coming in Phase 2)
+## Quickstart
 
 ```bash
 pip install zolvane
 zolvane run app.py
 ```
+
+Then open http://127.0.0.1:8000. No Node.js needed — the frontend is
+bundled inside the wheel. (`pip install zolvane` here means installing
+a locally built wheel for now; the package is not on PyPI yet — see
+[Roadmap](docs/ROADMAP.md).)
+
+```python
+# app.py
+import zolvane as ui
+
+app = ui.App(title="Counter")
+
+
+@app.page("/")
+def counter(page: ui.Page):
+    count = page.state.get("count", 0)
+    page.heading("Counter")
+    page.text(f"Count: {count}")
+
+    def increment():
+        page.state["count"] = page.state.get("count", 0) + 1
+
+    page.button("Increment", on_click=increment)
+```
+
+## Deploying
+
+One process, one worker — sessions live in process memory. Run
+`zolvane run app.py --host 0.0.0.0 --port 8000` behind a reverse proxy
+(nginx config, systemd unit and a Docker example included) — see
+[Deploying Zolvane](docs/DEPLOYMENT.md) for the full guide, including
+the single-worker limitation and the health check (`GET /health`).
 
 ## Development setup
 
@@ -60,6 +93,7 @@ npm test           # Vitest
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Deploying](docs/DEPLOYMENT.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Architecture decisions](docs/DECISIONS/)
 - [Project status](PROJECT_STATUS.md)
