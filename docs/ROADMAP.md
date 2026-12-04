@@ -92,7 +92,7 @@ round-trip, protocol-2 patch vs protocol-1 tree). A real-browser E2E
 run remains open with the Phase 2/3/6 item — no browser is available
 in the development environment.
 
-## Phase 5 — CLI, packaging, deployment
+## Phase 5 — CLI, packaging, deployment ✅ (implemented 2026-12-02)
 
 `zolvane run` hardened (reload, host/port flags), wheel bundles the built
 frontend automatically, deployment guides (single-worker ASGI behind a
@@ -100,6 +100,27 @@ reverse proxy, Docker example).
 
 **Acceptance criteria:** `pip install zolvane` from a locally built wheel
 runs the Phase 2 examples with no Node present; packaging test in CI.
+
+**Status note (2026-12-02):** implemented and verified — a hatchling
+custom build hook (`hatch_build.py`) builds the React frontend at
+wheel-build time and force-includes it as `zolvane/static` in the
+wheel (wheel 124,593 B; frontend JS 243.52 kB / CSS 12.97 kB); a wheel
+build without Node fails loudly with a clear error, the sdist builds
+without Node and carries the frontend source, and a wheel built from
+the sdist still bundles the frontend (ADR 0008). The headline proof
+ran live: the wheel installed in a fresh venv serves the counter and
+greeting examples with Node absent from the server process's PATH —
+real frontend, no placeholder, WebSocket click increments the counter.
+`zolvane run` gained `--reload`, `--open`, `--proxy-headers`,
+`ZOLVANE_HOST`/`ZOLVANE_PORT` env defaults, `--workers` refusing
+anything but 1, port-in-use and import-failure errors, and
+`--version`; `GET /health` added as a liveness check.
+`docs/DEPLOYMENT.md` covers direct runs, nginx (WebSocket + unbuffered
+SSE), systemd and Docker; the CI `packaging` job runs the packaging
+tests. One honest gap: the Dockerfile + compose file are **unverified**
+(no Docker in the development environment) — marked as such in the
+docs and in PROJECT_STATUS, with no CI Docker job until they are
+verified. Browser E2E remains open with the Phase 2/3/6 item.
 
 ## Phase 6 — Quality, security, accessibility, performance
 
