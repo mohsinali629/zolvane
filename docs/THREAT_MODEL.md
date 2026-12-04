@@ -1,0 +1,151 @@
+# Zolvane Threat Model
+
+_Last updated: 2026-12-04 (Phase 6). Companion to ADR 0009 and the
+"Security posture" section of docs/ARCHITECTURE.md. This document is
+deliberately plain about what Zolvane does **not** protect against —
+a threat model that claims everything is handled helps no one._
+
+## System summary
+
+A Zolvane deployment is a single Python process serving: a pre-built
+React frontend (static files bundled in the wheel), a JSON/WebSocket
+API (`POST /api/sessions`, `GET /api/sessions/{id}/tree`,
+`POST /api/sessions/{id}/upload`, `GET /api/sessions/{id}/events`,
+`WebSocket /ws/{id}`), and the app author's Python page builders and
+event handlers, executed server-side per session event. All session
+state lives in process memory. The supported deployment is one
+worker behind a TLS-terminating reverse proxy (docs/DEPLOYMENT.md).
+
+## Assets
+
+- **Session state** — the user's `page.state`, input values, uploaded
+  files, stream buffers: the data a session has accumulated.
+- **Session ids** — the bearer credentials that guard that state.
+- **The handler registry** — the ability to invoke the app's event
+  handlers (i.e. to make the app *do* things) for a session.
+- **Server availability** — CPU, memory and event-loop time of the
+  single process; every session shares it.
+- **App integrity** — the app author's Python code and the data it
+  touches through handlers (databases, files, downstream APIs) are
+  the author's assets; the framework's job is not to expand who can
+  reach them.
+
+## Actors
+
+- **The app author** — writes the Python app. Fully trusted: their
+  code runs with the server's privileges by design.
+- **The visitor's browser** — runs the bundled frontend; semi-trusted
+  (it can be replaced by a hand-crafted client at any time, so the
+  server validates everything it sends).
+- **A malicious visitor** — connects directly, crafts protocol
+  messages, creates sessions, uploads files, starts streams.
+- **A malicious web page** in a visitor's browser — tries to use the
+  browser's ambient authority against a Zolvane server (cross-site
+  WebSocket hijacking, cross-origin framing).
+- **A network attacker** — between browser and server (mitigated by
+  TLS at the proxy, a deployer responsibility).
+
+## Trust boundaries
+
+1. **Browser ↔ server.** Everything arriving over HTTP/WebSocket is
+   untrusted input: event messages are parsed as JSON and validated
+   field by field; change values are coerced/validated against the
+   element's render-time spec; uploads are size/accept-checked.
+   Nothing client-supplied is `eval`'d or `exec`'d.
+2. **Framework ↔ app code.** There is **no** boundary here, and
+   pretending otherwise would be security theatre: page builders and
+   handlers are the author's own Python, running in-process.
+   Zolvane is not a sandbox for untrusted code — never run a builder
+   you would not run as a script.
+3. **Session ↔ session.** State lives in per-session objects owned by
+   the store; framework code keeps no user state in process-global
+   containers (a reviewed invariant, covered by an automated
+   isolation test). One session's events can never read or mutate
+   another session's state through the protocol.
+
+## The bearer-session model — and its consequences
+
+A session id is `secrets.token_urlsafe(32)` (256 bits of entropy).
+**Whoever presents a session id owns that session**: its state, its
+inputs, its uploads, and the right to fire its handlers. There is no
+second factor and no binding to a user account, IP or browser.
+
+Consequences, stated plainly:
+
+- A leaked session id is a leaked session, until it idle-expires
+  (30 minutes by default). Treat ids like credentials.
+- Ids travel in API/WebSocket/SSE **URLs**, so they will appear in
+  server and proxy logs. Protect those logs accordingly, and never
+  share a URL containing a session id.
+- The bundled frontend keeps the id in `sessionStorage` (dies with
+  the tab), not `localStorage`, and never puts it in the page URL.
+- Guessing is not a viable attack (256-bit random ids, and lookups
+  are exact matches in a dict).
+- Session *fixation* is not applicable in the usual sense: ids are
+  minted server-side only, and a client cannot choose its own id.
+
+## Threats and mitigations
+
+| Threat | Mitigation (as built) | Residual risk |
+| --- | --- | --- |
+| Session hijacking via leaked id | Bearer model is documented (above); ids are high-entropy; expiry bounds the window | A leaked id works until expiry. No revocation UI. |
+| Cross-site WebSocket hijacking (malicious page + visitor's browser) | Origin/Host match enforced on the WS handshake (Phase 6); CSP `frame-ancestors 'self'` limits framing | Non-browser clients are out of scope for this attack by construction. |
+| XSS through rendered content | React escapes all text/props it renders; the CSP (`script-src 'self'`, no inline scripts) is defence-in-depth; assets are self-hosted, never CDN | App authors can still build unsafe UI by rendering attacker text as *their own* content choices — escaping is React's, and it holds, but authors must not bypass the renderer. |
+| Resource exhaustion by unauthenticated clients | Session-creation cap (503), per-element upload size + per-session upload quota (413), stream buffer cap + per-session stream concurrency cap, toast queue cap (Phase 6/4/3) | No request *rate* limiting: a client can churn create/expire cycles or fire cheap events rapidly. Deployer rate limiting is required for hostile environments (below). |
+| Memory growth via long-lived idle sessions | 30-minute idle expiry; SSE keep-alives no longer count as activity (Phase 6) | A client sending one real event every <30 min can keep a session alive indefinitely — bounded by the session cap. |
+| Malformed/hostile protocol messages | Field-by-field validation; unknown elements/events rejected; invalid change values rejected without touching stored state; handler exceptions answered with a generic error, traceback logged server-side only | Builder/handler bugs can still make a session unusable (its own session only). |
+| Malicious uploads | Per-element size cap enforced pre-parse (Content-Length) and post-read; per-session quota; bytes held in memory only, never written to a path by the framework; `accept=` is documented as a *hint-level* check | **Content is not inspected.** A file that passes the size/accept checks can contain anything. Authors must validate content before trusting it (see below). `UploadedFile.name` is attacker-controlled — never use it as a filesystem path unsanitised. |
+| Error/message information disclosure | Client-visible errors are generic; stream failures publish a generic message; no version/stack data in responses; `/health` returns only `{"status": "ok"}` | Error *text* for validation problems (unknown element, bad value) is descriptive by design — it reveals protocol details, not data. |
+| Clickjacking | CSP `frame-ancestors 'self'` | Same-origin embedding is deliberately allowed. |
+| MIME sniffing / content-type confusion | `X-Content-Type-Options: nosniff` on every HTTP response; uploads are never served back by the framework | If an author serves uploaded bytes themselves, they own the content-type decision. |
+
+## Explicitly out of scope — deployer / author responsibilities
+
+- **Authentication and authorisation.** Zolvane v1 has none. If an
+  app needs users, put an authenticating reverse proxy (or ASGI
+  middleware) in front and treat the session cap as a backstop, not
+  a gate.
+- **TLS.** Terminate HTTPS at the proxy; the dev server's plain HTTP
+  is for local development. Session ids are credentials — never
+  serve them over plaintext HTTP in production.
+- **Network rate limiting / DDoS protection.** The in-framework caps
+  bound per-session and total-session resources; request-rate
+  limiting, connection limits and volumetric protection belong to
+  the proxy/CDN layer.
+- **Upload content validation.** Malware scanning, image decoding
+  safety, archive handling — the author's job (see the uploads row
+  above).
+- **Multi-worker / multi-replica scaling.** Sessions are in-process;
+  scaling out requires an external session store, which is future
+  work, not a configuration option. Do not run `--workers > 1` (the
+  CLI refuses) or multiple replicas behind a load balancer and
+  expect sessions to survive.
+- **Persistence.** Sessions (and uploads/streams in them) vanish on
+  restart and expiry. Durable data belongs in the author's database.
+- **App-code vulnerabilities.** SQL injection, unsafe queries,
+  secrets in app code, overly broad handlers — the framework cannot
+  see or stop these.
+- **Supply chain.** The wheel bundles a compiled React frontend built
+  from `frontend/package-lock.json`-pinned dependencies at build
+  time; verifying that pipeline is a release-process concern.
+
+## Known limitations (security-relevant)
+
+Kept in sync with PROJECT_STATUS.md "Known limitations":
+
+- Sessions are bearer capabilities (above) — the model's central
+  trade-off, accepted for v1 and documented rather than hidden.
+- Elements inside a *closed* modal (or an inactive tab) are
+  sink-built: their handlers are registered even though the elements
+  are not in the tree. A client that somehow learned such an element
+  id could dispatch to it. The ids are not exposed while closed, and
+  the handlers are the session's own, but the registry does not yet
+  distinguish rendered from sink-built elements.
+- Generator streams cannot be force-cancelled: the buffer cap stops
+  *accumulation*, and a cooperative generator stops at its next
+  yield, but a generator stuck in one long computation runs that
+  step to completion in its worker thread.
+- The session cap counts live sessions process-wide (per app), not
+  per client — one hostile client can fill the cap and deny service
+  to others until sessions expire. Per-client fairness needs the
+  deployer-side rate limiting above.
