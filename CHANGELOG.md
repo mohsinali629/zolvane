@@ -7,7 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Phase 5 CLI, packaging & deployment** (recorded in ADR 0008):
+  - **Wheel bundles the built frontend:** a hatchling custom build
+    hook (`hatch_build.py`, wheel-target only) runs `npm ci && npm
+    run build` at wheel-build time and force-includes the result as
+    `zolvane/static` in the wheel (or reuses a pre-staged
+    `src/zolvane/static/`, e.g. from the multi-stage Dockerfile).
+    The wheel is 124,593 B (frontend JS 243.52 kB / CSS 12.97 kB);
+    the sdist is ≈185 kB (89 files). `pip install zolvane` from a locally
+    built wheel now runs the counter and greeting examples with no
+    Node present — verified live (real frontend served, no
+    placeholder, WebSocket click increments the counter).
+  - **Loud failure, never a silent frontend-less wheel:** a wheel
+    build with no Node/npm (and no pre-staged frontend) fails with a
+    clear error; a failed frontend build fails the wheel build. The
+    sdist stays buildable without Node (it carries the frontend
+    source, the lockfile and `hatch_build.py`), and a wheel built
+    from the sdist still bundles the frontend.
+  - **Hardened `zolvane run`:** `--reload` (uvicorn reloader via a
+    factory that re-loads the app file), `--open` (opens the URL once
+    the server answers), `--proxy-headers` (trust `X-Forwarded-*`
+    behind a trusted proxy only), `ZOLVANE_HOST` / `ZOLVANE_PORT`
+    env defaults, `--version`, and `--workers` refusing anything but
+    `1` with a clear error (sessions live in process memory — see
+    `docs/DEPLOYMENT.md`). Port-in-use is refused before starting
+    (exit 1); import failures keep showing the underlying error.
+  - **Health check:** `GET /health` returns `{"status": "ok"}` —
+    a liveness check for proxies, systemd and Docker.
+  - **Deployment guides:** `docs/DEPLOYMENT.md` (direct run, nginx
+    with WebSocket upgrade + unbuffered SSE, systemd unit, health
+    check, the single-worker limitation stated plainly, auth/rate
+    limiting in front) and a multi-stage `Dockerfile` +
+    `docker-compose.yml` (Node stage builds the frontend, Python
+    stage stages it for the build hook). The Docker files are
+    **unverified** — no Docker is available in the development
+    environment — and CI deliberately has no Docker job until they
+    are verified.
+  - **CI packaging job:** builds the wheel, installs it in a fresh
+    venv and runs the packaging tests, which serve the examples with
+    Node removed from the server process's PATH (and assert Node is
+    genuinely unreachable there). Packaging tests live in
+    `tests/packaging/` and are gated behind
+    `ZOLVANE_PACKAGING_TESTS=1` (slow — real builds).
+
 ### Fixed
+
+- **Phase 5 independent-review fixes** (no frozen v1 behaviour changed):
+  - **Staged frontend is validated before inclusion (S1):** the
+    hatch build hook now verifies a pre-staged
+    `src/zolvane/static/` (and, for symmetry, a freshly built
+    `frontend/dist`) before force-including it — `index.html` must
+    exist, `assets/` must exist, and every local `src`/`href`
+    referenced by `index.html` must resolve to a file inside the
+    staged directory. An incomplete staging fails the wheel build
+    with a loud error naming the missing piece instead of shipping
+    a UI whose JS/CSS 404 (regression-tested with a fake staged
+    `index.html` and no `assets/`).
+  - **Docker image no longer runs as root (S2):** the Python stage
+    creates a dedicated `zolvane` user and `USER`s it before `CMD`
+    (port 8000 needs no privilege). Docker remains **unverified** —
+    no Docker is available in the development environment.
+  - **Documentation accuracy:** the `.gitignore` staging comment
+    now states the hook force-includes the staged directory
+    (it never copies anything into `src/zolvane/static/`), and the
+    sdist file count in PROJECT_STATUS.md is corrected to the
+    counted value (89 files).
 
 - **Phase 4 independent-review fixes:**
   - **Differ cross-parent moves (Blocker):** an element that moves to
