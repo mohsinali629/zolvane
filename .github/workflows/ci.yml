@@ -74,3 +74,39 @@ jobs:
 
       - name: Build (vite)
         run: npx vite build
+
+  packaging:
+    name: Packaging (wheel installs and serves with no Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install build + test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install build pytest httpx websockets
+
+      # Node is needed HERE, to build the wheel (the hatch build hook
+      # compiles the frontend). The packaging tests then install that
+      # wheel in a fresh venv and run the server with Node removed from
+      # the server process's PATH — that is the no-Node proof, and the
+      # tests assert Node is genuinely unreachable in that environment.
+      - name: Build wheel
+        run: python -m build --wheel --outdir dist
+
+      - name: Packaging tests (no-Node install)
+        env:
+          ZOLVANE_PACKAGING_TESTS: "1"
+        run: ZOLVANE_WHEEL=$(ls dist/*.whl) pytest tests/packaging -v
