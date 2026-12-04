@@ -74,6 +74,31 @@ Phase 4 additions:
 
 There is no ``eval``/``exec`` of client data anywhere: incoming messages
 are parsed as JSON and validated field by field before dispatch.
+
+Phase 6 hardening (see docs/THREAT_MODEL.md and ADR 0009):
+
+* **Session-creation cap.** ``POST /api/sessions`` refuses new sessions
+  with HTTP 503 once the app's ``max_sessions`` live sessions exist
+  (expired sessions are reaped before counting).
+* **Security headers.** Every HTTP response carries
+  ``X-Content-Type-Options: nosniff``, ``Referrer-Policy: no-referrer``
+  and a Content-Security-Policy (see :data:`CONTENT_SECURITY_POLICY`).
+* **WebSocket origin check.** A WebSocket handshake whose ``Origin``
+  header is present and does not match the ``Host`` header is rejected
+  (cross-site WebSocket hijacking guard); a missing ``Origin`` (non-
+  browser clients) is allowed.
+* **Stream limits.** A stream key's buffer is capped at the app's
+  ``max_stream_chars`` characters — exceeding it stops the stream and
+  publishes the SSE ``error`` event — and at most the app's
+  ``max_concurrent_streams`` generator streams run per session.
+* **Per-session upload quota.** The total bytes a session holds across
+  its uploads are capped at the app's
+  ``max_upload_bytes_per_session``; an upload that would cross the cap
+  gets HTTP 413.
+* **SSE keep-alives are not activity.** The events channel's keep-alive
+  comments no longer touch the session, so an idle SSE connection does
+  not postpone session expiry; real activity (events, tree fetches,
+  uploads, stream progress) still does.
 """
 
 from __future__ import annotations
@@ -84,13 +109,15 @@ import inspect
 import json
 import logging
 import math
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
-from starlette.datastructures import UploadFile
+from starlette.datastructures import MutableHeaders, UploadFile
 from starlette.requests import Request
 from starlette.responses import (
     FileResponse,
@@ -126,6 +153,80 @@ StreamStarter = Callable[[Session, Callable[[], Any], str], None]
 # (boundaries, part headers, the element_id field) travels in the same
 # body as the file bytes.
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+# Content-Security-Policy for every HTTP response (Phase 6). The policy
+# is deliberately the strongest one the built frontend actually works
+# under — verified by the test suite driving the app with the headers
+# present:
+#
+# * ``default-src 'self'`` — everything (scripts, styles, images,
+#   connections) is same-origin by default; assets are self-hosted and
+#   bundled, never loaded from a CDN.
+# * ``script-src 'self'`` — the bundle plus the tiny external theme
+#   boot script (``theme-init.js``, served same-origin). No inline
+#   scripts anywhere in the frontend, so no ``'unsafe-inline'`` and no
+#   hashes are needed here.
+# * ``style-src 'self' 'unsafe-inline'`` — stylesheets are same-origin,
+#   but React sets per-element ``style`` attributes (the renderer's
+#   ``styleFor`` output and the progress bar's width), and CSP has no
+#   narrower switch for style *attributes* than ``'unsafe-inline'``.
+#   This is the one deliberate relaxation; style attributes cannot
+#   execute script.
+# * ``img-src 'self' data:`` — app images are same-origin; ``data:``
+#   covers inline data-URI images (the gallery example uses one).
+# * ``connect-src 'self'`` — fetch/WebSocket/SSE traffic is same-origin
+#   (``'self'`` covers ``ws:``/``wss:`` to the same host).
+# * ``object-src 'none'``, ``base-uri 'self'``,
+#   ``frame-ancestors 'self'`` (same-origin embedding — the common
+#   internal-dashboard case — still works; cross-origin framing is
+#   blocked), ``form-action 'self'``.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'self'; "
+    "form-action 'self'"
+)
+
+# ASGI callable types for the middleware below (kept local and loose:
+# the middleware only forwards the three ASGI arguments).
+Scope = MutableMapping[str, Any]
+Message = MutableMapping[str, Any]
+Receive = Callable[[], Any]
+Send = Callable[[Message], Any]
+ASGIApp = Callable[[Scope, Receive, Send], Any]
+
+
+class SecurityHeadersMiddleware:
+    """ASGI middleware adding the Phase 6 security headers.
+
+    Applied to HTTP responses only (headers are meaningless on the
+    WebSocket handshake's success path — that channel is protected by
+    the origin check instead). Existing header values set by the app
+    or by Starlette are never overwritten (``setdefault`` semantics).
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("x-content-type-options", "nosniff")
+                headers.setdefault("referrer-policy", "no-referrer")
+                headers.setdefault("content-security-policy", CONTENT_SECURITY_POLICY)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 class DispatchError(Exception):
@@ -548,8 +649,13 @@ def create_app(
     *,
     session_store: SessionStore | None = None,
     frontend_dist: Path | None = None,
-) -> Starlette:
-    """Build the Starlette ASGI app serving ``zolvane_app``."""
+) -> SecurityHeadersMiddleware:
+    """Build the ASGI app serving ``zolvane_app``.
+
+    The returned callable is the Starlette application wrapped in
+    :class:`SecurityHeadersMiddleware` (Phase 6), so every HTTP
+    response carries the security headers.
+    """
     store = session_store if session_store is not None else SessionStore()
     dist = frontend_dist if frontend_dist is not None else _discover_frontend_dist()
 
@@ -579,13 +685,27 @@ def create_app(
         "message"}``, generic — no traceback) is published before the
         ``refresh``, so the failure is visible in the client's error
         banner instead of the partial buffer silently looking final.
+
+        Phase 6 limits: the accumulated buffer for ``stream_key`` is
+        capped at the app's ``max_stream_chars``. A chunk that would
+        cross the cap is truncated to it, the truncated text is
+        published as a final ``stream`` event, the producer thread is
+        told to stop, and the stream ends with an ``error`` event
+        (the buffer-cap message) before the ``refresh`` — the same
+        visible-failure channel as a generator exception. A Python
+        thread cannot be killed, so a generator blocked in one long
+        computation between yields finishes that step first; the stop
+        flag is honoured at the next chunk boundary.
         """
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue()
+        stop = threading.Event()
 
         def produce() -> None:
             try:
                 for chunk in gen_fn():
+                    if stop.is_set():
+                        return
                     if not isinstance(chunk, str):
                         raise TypeError(
                             f"stream generators must yield strings, got {type(chunk).__name__}"
@@ -597,30 +717,68 @@ def create_app(
             else:
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
 
+        def log_producer_failure(task: asyncio.Task[None]) -> None:
+            if not task.cancelled():
+                exc = task.exception()
+                if exc is not None:
+                    logger.error("stream producer failed for session %s: %r", session.id, exc)
+
         producer = asyncio.ensure_future(asyncio.to_thread(produce))
-        failed = False
+        failure: str | None = None
+        producer_finished = False
         try:
             while True:
                 kind, chunk = await queue.get()
                 if kind == "error":
-                    failed = True
+                    failure = (
+                        "The stream failed before it finished. The text shown so far is incomplete."
+                    )
+                    producer_finished = True
                     break
                 if kind != "chunk" or chunk is None:
+                    producer_finished = True
                     break
-                buffer = session.streams.get(stream_key, "") + chunk
+                previous = session.streams.get(stream_key, "")
+                buffer = previous + chunk
+                if len(buffer) > zolvane_app.max_stream_chars:
+                    buffer = buffer[: zolvane_app.max_stream_chars]
+                    session.streams[stream_key] = buffer
+                    # Publish only the part of the chunk that survived
+                    # truncation, so {key, chunk, text} stays
+                    # consistent (chunk is always the delta that
+                    # produced text).
+                    publish(
+                        session,
+                        "stream",
+                        {"key": stream_key, "chunk": buffer[len(previous) :], "text": buffer},
+                    )
+                    failure = (
+                        "The stream was stopped because it exceeded the maximum "
+                        f"length of {zolvane_app.max_stream_chars} characters. "
+                        "The text shown so far is incomplete."
+                    )
+                    break
                 session.streams[stream_key] = buffer
                 publish(session, "stream", {"key": stream_key, "chunk": chunk, "text": buffer})
         finally:
-            try:
-                await producer
-            except Exception:
-                logger.exception("stream producer failed for session %s", session.id)
+            stop.set()
+            if producer_finished:
+                try:
+                    await producer
+                except Exception:
+                    logger.exception("stream producer failed for session %s", session.id)
+            else:
+                # The stream was cut short (buffer cap): the producer
+                # thread stops at the next chunk boundary; don't block
+                # the error/refresh events on it.
+                producer.add_done_callback(log_producer_failure)
+            session.active_streams = max(0, session.active_streams - 1)
         try:
             zolvane_app.render(session)
         except Exception:
             logger.exception("error re-rendering after stream for session %s", session.id)
         session.touch()
-        if failed:
+        if failure is not None:
             # Failure must be VISIBLE (Phase 4 review fix): subscribers
             # get an `error` event with a generic message (the traceback
             # is logged server-side only, never sent). The partial
@@ -628,18 +786,28 @@ def create_app(
             # not a finished stream — and the session stays usable.
             # The `refresh` that follows still re-syncs the tree; the
             # frontend's error banner is not cleared by a refresh.
+            publish(session, "error", {"key": stream_key, "message": failure})
+        publish(session, "refresh", {})
+
+    def start_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
+        # Phase 6 concurrency cap: at most the app's
+        # ``max_concurrent_streams`` generator streams run at once in
+        # one session. Refusing a stream must be visible, so it uses
+        # the same SSE `error` event as a failed stream (the click
+        # itself still replies with the current tree as usual).
+        if session.active_streams >= zolvane_app.max_concurrent_streams:
             publish(
                 session,
                 "error",
                 {
                     "key": stream_key,
-                    "message": "The stream failed before it finished. "
-                    "The text shown so far is incomplete.",
+                    "message": "Too many streams are already running in this "
+                    f"session (limit: {zolvane_app.max_concurrent_streams}). "
+                    "Wait for one to finish and try again.",
                 },
             )
-        publish(session, "refresh", {})
-
-    def start_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
+            return
+        session.active_streams += 1
         task = asyncio.ensure_future(run_stream(session, gen_fn, stream_key))
         stream_tasks.add(task)
         task.add_done_callback(stream_tasks.discard)
@@ -689,12 +857,29 @@ def create_app(
             return JSONResponse({"error": "'protocol' must be 1 or 2"}, status_code=400)
         if zolvane_app.builder_for(path) is None:
             return JSONResponse({"error": f"no page registered for path {path!r}"}, status_code=404)
+        # Session-creation cap (Phase 6): creation is unauthenticated,
+        # so the number of live sessions is capped at the app's
+        # ``max_sessions``. live_count() reaps expired sessions first,
+        # so idle-expired sessions never block new ones.
+        if store.live_count() >= zolvane_app.max_sessions:
+            return JSONResponse(
+                {
+                    "error": "the server has reached its session limit "
+                    f"({zolvane_app.max_sessions} live sessions); try again later"
+                },
+                status_code=503,
+            )
         session = store.create(path)
         session.protocol = protocol
         try:
             tree = zolvane_app.render(session)
         except Exception:
             logger.exception("error while rendering page %r", path)
+            # A failed initial render must not leave a live session
+            # behind: it would hold a slot against the creation cap
+            # until it idle-expired, and the client never learns its
+            # id (Phase 6 review fix).
+            store.discard(session.id)
             return JSONResponse(
                 {"error": "internal error while rendering the page"}, status_code=500
             )
@@ -718,12 +903,17 @@ def create_app(
         the file doesn't match). Size is enforced in two layers: a
         Content-Length pre-check rejects oversize bodies before they
         are parsed, and an exact post-read check backstops it (e.g.
-        for chunked bodies). The bytes are held in the session's
-        memory and are never persisted or written to a path by the
-        framework (the multipart transport may transiently spool large
-        parts to a temp file while parsing — Starlette behaviour);
-        the response carries the file metadata that the element's tree
-        value then shows.
+        for chunked bodies). A third check enforces the per-session
+        upload quota (Phase 6): if storing this file would push the
+        session's total held upload bytes past the app's
+        ``max_upload_bytes_per_session``, the upload is refused with
+        413 (replacing a file on the same element frees its old bytes
+        first). The bytes are held in the session's memory and are
+        never persisted or written to a path by the framework (the
+        multipart transport may transiently spool large parts to a temp
+        file while parsing — Starlette behaviour); the response
+        carries the file metadata that the element's tree value then
+        shows.
         """
         session = store.get(request.path_params["session_id"])
         if session is None:
@@ -797,6 +987,24 @@ def create_app(
                 {"error": f"file {filename!r} does not match the accepted types"},
                 status_code=400,
             )
+        # Per-session upload quota (Phase 6): the per-element max_bytes
+        # above bounds one file; this bounds the TOTAL bytes a session
+        # holds across all its uploads, so many elements (or repeated
+        # re-uploads) cannot grow session memory without limit.
+        # Replacing the file on the same element frees its old bytes.
+        quota = zolvane_app.max_upload_bytes_per_session
+        held = sum(stored.size for stored in session.uploads.values())
+        previous = session.uploads.get(element_id)
+        if previous is not None:
+            held -= previous.size
+        if held + len(data) > quota:
+            return JSONResponse(
+                {
+                    "error": f"this upload would exceed the session's upload "
+                    f"quota of {quota} bytes ({held} bytes already stored)"
+                },
+                status_code=413,
+            )
         session.uploads[element_id] = StoredUpload(
             name=filename, size=len(data), content_type=content_type, data=data
         )
@@ -821,7 +1029,14 @@ def create_app(
         Subscribers receive ``stream`` events (``{"key", "chunk",
         "text"}``) while a generator handler runs, and a ``refresh``
         event when it finishes. A keep-alive comment is sent every
-        ~15 seconds of silence.
+        ~15 seconds of silence. Keep-alives deliberately do NOT touch
+        the session (Phase 6): an idle SSE connection must not keep a
+        session alive forever — expiry is driven by real activity
+        (events, tree fetches, uploads, stream progress). When the
+        session does expire, its stream events simply stop; the
+        client's next tree fetch or event gets the usual
+        unknown/expired-session error and it reloads into a fresh
+        session.
         """
         session = store.get(request.path_params["session_id"])
         if session is None:
@@ -835,7 +1050,6 @@ def create_app(
                     try:
                         event, data = await asyncio.wait_for(queue.get(), timeout=15.0)
                     except TimeoutError:
-                        session.touch()
                         yield ": keep-alive\n\n"
                         continue
                     yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
@@ -846,6 +1060,30 @@ def create_app(
 
     async def websocket_endpoint(websocket: WebSocket) -> None:
         session_id = websocket.path_params["session_id"]
+        # Cross-site WebSocket hijacking guard (Phase 6): browsers
+        # always send an Origin header on WebSocket handshakes, and a
+        # page from another origin must not be able to open a socket
+        # to this server with the visitor's ambient authority. If an
+        # Origin is present, its host must match the Host header
+        # exactly; a missing Origin means a non-browser client (CLI,
+        # tests, native apps), which has no ambient-authority problem
+        # and is allowed. The session id remains the real credential —
+        # this check is defence in depth, not authentication.
+        origin = websocket.headers.get("origin")
+        if origin is not None:
+            host = websocket.headers.get("host", "")
+            try:
+                origin_matches = urlsplit(origin).netloc.lower() == host.lower()
+            except ValueError:
+                # An unparseable Origin (e.g. a malformed IPv6 literal
+                # such as "http://[::1") cannot be verified against the
+                # Host — treat it as a mismatch and close cleanly
+                # rather than letting the exception escape the
+                # handshake (Phase 6 review fix).
+                origin_matches = False
+            if not origin_matches:
+                await websocket.close(code=1008)
+                return
         await websocket.accept()
         session = store.get(session_id)
         if session is None:
@@ -925,4 +1163,4 @@ def create_app(
         routes.append(Mount("/assets", StaticFiles(directory=dist / "assets")))
     routes.append(Route("/{full_path:path}", spa_fallback, methods=["GET"]))
 
-    return Starlette(routes=routes)
+    return SecurityHeadersMiddleware(Starlette(routes=routes))
