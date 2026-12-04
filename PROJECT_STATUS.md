@@ -1,21 +1,28 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-02 (Phase 5)_
+_Last updated: 2026-12-05 (Phase 6, incl. independent-review fixes)_
 
 ## Current phase
 
-**Phase 5 — CLI, packaging & deployment: implemented and verified.**
-The wheel now bundles the built frontend automatically (hatch build
-hook), `zolvane run` is hardened (`--reload`, `--open`,
-`--proxy-headers`, env defaults, `--workers` refusing anything but
-`1`), a `GET /health` liveness endpoint exists, deployment guides
-cover direct runs, nginx, systemd and Docker, and a CI packaging job
-installs the wheel and serves the examples with no Node present. All
-Phase 1–4 tests keep passing (194 passed). Remaining open items
-carried from Phase 2: a real-browser end-to-end run (no browser in
-the development environment); the Dockerfile is **unverified** (no
-Docker in the environment); and pushing to GitHub (a separate step —
-Phases 2–5 are prepared locally, not yet pushed).
+**Phase 6 — Quality, security, accessibility, performance: built and
+verified locally** (2026-12-04). The accumulated hardening list is
+closed (ADR 0009; threat model in `docs/THREAT_MODEL.md`): four
+`App(...)` resource caps (live sessions → 503, per-session upload
+quota → 413, stream buffer cap, per-session stream concurrency cap),
+security headers with a Content-Security-Policy the app verifiably
+works under, a WebSocket Origin/Host check, SSE keep-alives no longer
+counting as session activity, the full modal focus trap and the other
+accessibility fixes, a computed WCAG contrast check, and a real
+benchmark with measured numbers (`docs/PERFORMANCE.md`). All
+Phase 1–5 tests keep passing. The Phase 6 independent review
+(APPROVE WITH FIXES, no blocker) is closed out — all fixes applied
+and re-verified on 2026-12-05. Remaining open items, unchanged and
+stated plainly: a real-browser end-to-end run is **still not possible**
+(no browser in the development environment); the Dockerfile is
+**still unverified** (no Docker); and pushing Phase 6 to GitHub is a
+separate step pending the maintainer's go-ahead. Phase 7 (docs &
+examples) is next; Phase 8 (beta release) requires the maintainer's
+explicit authorisation.
 
 ## Completed milestones
 
@@ -29,11 +36,13 @@ Phases 2–5 are prepared locally, not yet pushed).
 - **Repository inspection (Mode B §B.1)** — target repo
   `mohsinali629/zolvane` initially contained only a `README.md`
   ("# zolvane") and one initial commit on `main`. It now contains the
-  **pushed Phases 1–4** (head `372a2b9`; the two connector-blocked
-  files `.github/workflows/ci.yml` and `frontend/package-lock.json`
+  **pushed Phases 1–5** (Phase 5 pushed 2026-12-04, 86 files, head
+  `08dc253`; the two connector-blocked files
+  `.github/workflows/ci.yml` and `frontend/package-lock.json`
   were uploaded manually by the maintainer on 2026-12-02 and verified
-  byte-for-byte — CI is now live). Phase 5 is prepared locally and not
-  yet pushed.
+  byte-for-byte — CI is now live). Phase 6 is built and verified
+  locally (including its independent-review fixes) and is not yet
+  pushed.
 - **Phase 1 foundation files** — governance docs, `pyproject.toml`
   (hatchling, `src/` layout), CLI stub, React/TS/Vite frontend scaffold with
   design tokens, smoke tests, CI workflow, architecture docs, ADRs 0001–0004.
@@ -264,24 +273,117 @@ Phases 2–5 are prepared locally, not yet pushed).
     venv and runs the packaging tests with Node removed from the
     server process's PATH (the tests assert Node is genuinely
     unreachable there).
+- **Phase 6 quality, security, accessibility, performance (ADR 0009)**
+  — additive to frozen v1 (the only API addition is four optional
+  keyword-only `App(...)` limits; all examples run unmodified):
+  - **Resource caps (server-enforced):** `max_sessions=1000`
+    (`POST /api/sessions` → 503 at the cap; `SessionStore.live_count()`
+    reaps expired sessions before counting), `max_upload_bytes_per_
+    session=50_000_000` (an upload crossing the session's total held
+    upload bytes → 413; replacing a file frees its old bytes),
+    `max_stream_chars=1_000_000` (the crossing chunk is truncated to
+    the cap and the stream ends with the SSE `error` event),
+    `max_concurrent_streams=4` (extra stream starts refused with an
+    SSE `error` event). Invalid limit values raise at `App(...)`
+    construction.
+  - **Security headers:** an ASGI middleware on `create_app` sets
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
+    and a Content-Security-Policy on every HTTP response
+    (`default-src 'self'`; `script-src 'self'` — no inline scripts;
+    `style-src 'self' 'unsafe-inline'` for React style attributes;
+    `img-src 'self' data:`; `connect-src 'self'`; `object-src 'none'`;
+    `base-uri 'self'`; `frame-ancestors 'self'`; `form-action
+    'self'`). The suite drives the app with the headers present, and
+    a live check fetched the page, boot script, JS and CSS and
+    completed a WebSocket round-trip under them.
+  - **WebSocket origin check:** a handshake whose `Origin` header is
+    present and does not match `Host` is closed with code 1008
+    before accept; a missing `Origin` (non-browser clients) is
+    allowed.
+  - **SSE keep-alives are not activity:** the `/events` keep-alive
+    comment no longer touches the session, so an idle SSE connection
+    no longer postpones session expiry forever.
+  - **Threat model:** `docs/THREAT_MODEL.md` — assets, actors, trust
+    boundaries (app-author Python is trusted code; Zolvane is not a
+    sandbox), the bearer-session model and its consequences,
+    threats→mitigations, deployer responsibilities (authentication,
+    TLS, network rate limiting), known limitations. No security
+    theatre.
+  - **Accessibility:** full modal focus trap (Tab/Shift+Tab cycle;
+    only the topmost modal answers Escape — previously one press
+    closed every open modal); error toasts render `role="alert"`
+    (assertive), info/success stay `role="status"`; an external
+    `theme-init.js` boot script sets `data-theme` before first paint
+    (external, so the CSP needs no inline-script exception);
+    `prefers-reduced-motion` disables the spinner animation and the
+    progress-bar transition; metric deltas are coloured by sign
+    (positive success / negative danger / zero-or-label neutral);
+    `styleFor` passes CSS custom properties through verbatim and
+    ignores non-string values; the DraftInput Enter-commit + blur
+    double-fire is deduped.
+  - **Computed WCAG contrast check:** `tests/unit/test_contrast.py`
+    parses the token values from `index.css` and asserts ≥ 4.5:1 for
+    25 text pairs in both themes (21 originally; the Phase 6 review
+    fixes added the four metric-delta direction pairs). Exactly one
+    pair failed (light warning badge text, 4.02:1);
+    `--zv-color-warning` was darkened `#b25e09` → `#9c5206` and now
+    measures 4.98:1. All 50 pair/theme values pass (light
+    4.57–17.76, dark 4.78–16.43); the full table is in ADR 0009.
+  - **Measured performance:** `benchmarks/benchmark.py` against a
+    real server (gallery example), two full runs on 2026-12-04:
+    session creation mean 1.83/1.91 ms; WS round-trip ~1 ms for both
+    protocols (protocol 2's win is payload size, not latency);
+    50 sessions × 5 clicks → 636/601 clicks/s, mean click latency
+    19.7/17.8 ms; memory ≈ 25.8/25.7 KB of tracemalloc-traced state
+    per gallery session. Method, environment (shared sandbox) and
+    honest reading in `docs/PERFORMANCE.md`. Nothing was
+    embarrassingly slow; no optimisation was bundled in.
+  - **CI:** an explicit contrast-check step and a benchmark smoke
+    step (tiny parameters; asserts completion only — no timing
+    thresholds, with the reason in a YAML comment).
+- **Independent review (Phase 6)** — APPROVE WITH FIXES, no blocker;
+  all fixes applied and re-verified on 2026-12-05:
+  - **Malformed `Origin` no longer crashes the WS handshake:** an
+    Origin that `urlsplit` cannot parse (e.g. `http://[::1`) raised
+    `ValueError` out of `websocket_endpoint`; it is now treated as a
+    mismatch and the handshake is refused cleanly (close 1008 before
+    accept). Regression test in
+    `tests/integration/test_phase6_security.py` plus a real-server
+    probe (handshake refused; zero tracebacks in the server log).
+  - **Capped-stream event consistency:** the stream-cap branch's
+    final `stream` event published the full untruncated `chunk`
+    alongside the truncated `text`; it now publishes only the chunk
+    portion that survived truncation, so `{key, chunk, text}` stays
+    consistent.
+  - **Failed initial render frees its cap slot:** `create_session`
+    discards the just-created session when the first render raises,
+    instead of leaving it to hold a `max_sessions` slot until idle
+    expiry (its id is never returned to the client).
+  - **Contrast check guards metric deltas:** the four metric-delta
+    direction pairs (success/danger on `--zv-color-surface` and
+    `--zv-color-surface-raised`) joined the computed check — 25
+    pairs × 2 themes, all ≥ 4.5:1 (the new pairs measure 5.04–5.43
+    in light, 5.45–7.87 in dark).
+  - **`theme-init.js` comment** now references `src/theme.tsx`
+    (was `src/theme.ts`).
 
 ## Test status
 
-Verified locally on 2026-12-02 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **194 passed, 6 skipped** (181 Phase 1–4 + 13 new Phase 5 CLI/health/e2e tests; the 6 skipped are the gated packaging tests, run separately) |
+| Python tests | `pytest` | ✅ **212 passed, 6 skipped** (194 through Phase 5 + 18 Phase 6 tests, incl. the malformed-Origin review-fix test; the 6 skipped are the gated packaging tests, run separately) |
 | Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
 | Build | `python -m build` | ✅ wheel + sdist built (`zolvane-0.1.0.dev0-py3-none-any.whl`, `.tar.gz`) |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
-| Frontend tests | `npx vitest run` | ✅ **33 passed** (15 Phase 1–3 + 9 patch/applyStreamText + 9 Phase 4 renderer) |
-| Frontend build | `npx vite build` | ✅ built (`dist/index.html` + JS 243.52 kB / CSS 12.97 kB) |
+| Frontend tests | `npx vitest run` | ✅ **44 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11) |
+| Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 124,593 B + sdist ≈185 kB (89 files); wheel contains `zolvane/static/index.html` + JS/CSS assets; no staging dir left in the checkout |
+| Wheel build | `python -m build` | ✅ wheel 131,256 B + sdist 221,317 B (99 files); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
@@ -359,12 +461,36 @@ raises publishes the SSE `error` event after the stream events (no
 exception text in any event payload) and the session keeps
 dispatching afterwards.
 
+Phase 6 test inventory: unit — the computed WCAG contrast check (25
+text token pairs × 2 themes, ≥ 4.5:1, parsing the real `index.css`);
+integration (`tests/integration/test_phase6_security.py`, 12 tests) —
+`App(...)` limit validation incl. defaults, session cap 503, expiry
+freeing capacity, `live_count` reaping, security headers on `/`,
+`/health`, session create/tree and error responses with CSP content
+assertions, WS origin reject (1008) / malformed origin (1008) /
+matching origin / missing origin, the upload-quota sequence (fill,
+413, replace-frees-bytes, exact-quota boundary), and a session
+expiring with an open modal over a live WebSocket; real-server e2e
+(`tests/e2e/test_phase6_real_server.py`, 5 tests) — WebSocket
+disconnect → reconnect with state intact, session cap + headers over
+real HTTP, the origin check over a real WebSocket, the stream buffer
+cap (final buffer exactly at the cap, one error event before
+`refresh`), and the concurrent-stream cap (second stream refused,
+first completes); frontend (`frontend/src/phase6.test.tsx`, 11
+tests) — focus-trap Tab/Shift+Tab cycling, stacked-modal
+topmost-only Escape, toast roles, metric delta classes, `styleFor`
+custom properties, DraftInput Enter+blur single-fire, and the theme
+boot script (stored/system/light resolution).
+
 **Browser E2E: still NOT run.** No browser or Playwright is installed in
 the development environment. "Both themes" and "mobile + desktop
 layouts" are therefore verified at the level of token-parity styling
-tests, responsive CSS rules and jsdom rendering — not by a visual
-browser pass. This remains an open Phase 2/3/6 item and must not be
-claimed until it actually runs.
+tests, the computed contrast check, responsive CSS rules and jsdom
+rendering — not by a visual browser pass. The Content-Security-Policy
+is likewise verified at the HTTP/resource level (headers present,
+assets load, WebSocket round-trip succeeds) rather than by a browser
+executing the page under the policy. This remains an open item and
+must not be claimed until it actually runs.
 
 Notes: pytest emits a `StarletteDeprecationWarning` about `httpx` with
 `starlette.testclient` (cosmetic; the suite passes). The sandbox's
@@ -384,11 +510,13 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   after 30 idle minutes and are **not persisted** across restarts.
 - **Sessions are bearer capabilities** — whoever holds a session id owns
   that session (its state, inputs and handlers); there is no additional
-  authentication in v1. Session creation is **unauthenticated and
-  uncapped**: anyone who can reach the server can create sessions. A
-  creation cap / rate limiting is on the Phase 6 hardening list; until
-  then, production deployments need their own auth and rate limiting in
-  front (see docs/ARCHITECTURE.md, "Security posture").
+  authentication in v1. Session creation is unauthenticated but
+  **capped** (Phase 6: `max_sessions`, default 1000 → 503 beyond the
+  cap); there is still no request *rate* limiting in the framework, and
+  the cap counts sessions process-wide, not per client — one hostile
+  client can fill it until sessions expire. Production deployments
+  still need their own auth and rate limiting in front (see
+  docs/THREAT_MODEL.md and docs/ARCHITECTURE.md, "Security posture").
 - **Docker is unverified:** the multi-stage `Dockerfile` and
   `docker-compose.yml` (Phase 5) have never been built or run — no
   Docker binary exists in the development environment. They are
@@ -414,30 +542,19 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   somehow learned such an element id could dispatch to it. The ids are
   not exposed in the tree while the modal is closed, but the registry
   does not yet distinguish rendered from sink-built elements.
-- **Modal focus management is partial**: focus moves into the dialog on
-  open and is restored to the previously focused element on close, but
-  there is no full focus trap yet — that is Phase 6 a11y scope.
 - **Streaming completion is a tree re-fetch, not a patch:** when a
   generator finishes, SSE subscribers get a `refresh` event and the
   frontend re-fetches the whole tree (deliberate simplicity — ADR
   0007). Stream buffers are per-session server state and are lost
   with the session; a second click on a generator button appends to
-  the same buffer (there is no clear/reset API yet).
-- **Uploads are memory-resident and bounded per element** by
-  `max_bytes` (default 5 MB), but there is no per-session total
-  upload quota yet; the session-creation cap / rate limiting from the
-  security posture below remains Phase 6 work.
-- **Stream buffers are unbounded and generator tasks are not
-  cancellable:** a stream's accumulated text grows without a cap for
-  as long as its generator runs, and once started a generator task
-  runs to completion (or failure) — disconnecting the client does
-  not stop it. Buffer caps and task cancellation are Phase 6
-  hardening items.
-- **Idle SSE connections postpone session expiry:** the events
-  channel's ~15 s keep-alive touches the session, so a session with
-  an open (even idle) SSE connection does not expire. This is known
-  behaviour; Phase 6 hardening will revisit whether keep-alives
-  should count as activity.
+  the same buffer (there is no clear/reset API yet). Buffers are
+  capped per key since Phase 6 (`max_stream_chars`).
+- **Generator streams cannot be force-cancelled:** the Phase 6
+  buffer cap stops *accumulation* and sets a stop flag the producer
+  thread checks at each chunk boundary, but a Python thread cannot
+  be killed — a generator stuck in one long computation between
+  yields finishes that step, and disconnecting the client does not
+  stop a running generator.
 - **Forms:** one `validate=` callable per field (chain manually for
   several checks); cross-field validation is app code in `on_submit`
   (which cannot itself attach field errors in this version — it can
@@ -452,14 +569,23 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Browser E2E test once a browser/Playwright is available (also closes
-   the visual both-themes / responsive-layout verification honestly).
-2. Push Phase 5 to `mohsinali629/zolvane` (separate step).
+1. Push Phase 6 to `mohsinali629/zolvane` (separate step, maintainer's
+   go-ahead; the maintainer may also need to update
+   `.github/workflows/ci.yml` manually again — the connector cannot
+   push workflow files, and Phase 6 added the contrast + benchmark
+   smoke steps to it).
+2. Browser E2E test once a browser/Playwright is available (also closes
+   the visual both-themes / responsive-layout verification honestly,
+   and would let the CSP be verified by a real browser executing the
+   page under the policy — currently verified at the HTTP/resource
+   level plus policy analysis).
 3. Verify the Dockerfile: build the image and run the counter example
    in it on a machine with Docker, then add the CI Docker job.
-4. Phase 6: quality, security, accessibility, performance (full test
-   matrix, threat review, a11y audit incl. modal focus trap, session
-   creation cap / rate limiting, measured benchmarks).
+4. Phase 7: documentation & examples (tutorial, cookbook, API
+   reference, more examples, docs site decision).
+5. Phase 8: beta release — **only with the maintainer's explicit
+   authorisation** (TestPyPI/PyPI), after the name's legal clearance
+   checks.
 
 Note: `/tmp` in this development environment is a small (512 MB)
 tmpfs. Packaging tests create venvs and isolated build environments,
