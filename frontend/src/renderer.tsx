@@ -87,7 +87,17 @@ function kebabToCamel(name: string): string {
   return name.replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
 }
 
-/** The node's optional inline `style` prop, converted to React style form. */
+/**
+ * The node's optional inline `style` prop, converted to React style form.
+ *
+ * Only string values are applied: the Python side serialises every
+ * style value to a string before it reaches the tree, so a non-string
+ * value here means a hand-crafted tree — it is ignored, never coerced
+ * (documented in docs/ARCHITECTURE.md, "Styling hooks"). CSS custom
+ * properties (names starting with `--`) keep their exact name: React
+ * applies them verbatim, and kebab-to-camel conversion would corrupt
+ * them (``--zv-accent`` would become ``zvAccent``).
+ */
 function styleFor(node: UINode): CSSProperties | undefined {
   const raw = node.props.style;
   if (typeof raw !== "object" || raw === null) {
@@ -95,11 +105,33 @@ function styleFor(node: UINode): CSSProperties | undefined {
   }
   const style: Record<string, string> = {};
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value === "string") {
-      style[kebabToCamel(name)] = value;
+    if (typeof value !== "string") {
+      continue;
     }
+    style[name.startsWith("--") ? name : kebabToCamel(name)] = value;
   }
   return Object.keys(style).length > 0 ? (style as CSSProperties) : undefined;
+}
+
+/** Direction of a metric delta string, for its colour (Phase 6). */
+function deltaDirection(delta: string): "up" | "down" | "flat" {
+  const trimmed = delta.trim();
+  if (trimmed.startsWith("+")) {
+    return "up";
+  }
+  if (trimmed.startsWith("-") || trimmed.startsWith("−")) {
+    return "down";
+  }
+  const numeric = Number.parseFloat(trimmed);
+  if (!Number.isNaN(numeric)) {
+    if (numeric > 0) {
+      return "up";
+    }
+    if (numeric < 0) {
+      return "down";
+    }
+  }
+  return "flat";
 }
 
 /** Rendering context threaded through the tree (Phase 4). */
@@ -145,17 +177,25 @@ function DraftInputNode({
 }) {
   const serverValue = valueString(node);
   const [draft, setDraft] = useState(serverValue);
+  // The last draft this component actually sent (Phase 6 dedupe): an
+  // Enter commit is usually followed immediately by a blur (Enter
+  // moves on, the field loses focus), and until the server's reply
+  // lands, `serverValue` is still the old value — so the blur would
+  // send the very same change a second time and run on_change twice.
+  const lastSentRef = useRef<string | null>(null);
 
   // The tree is the source of truth: whenever the server sends a new value
   // for this input, adopt it.
   useEffect(() => {
     setDraft(serverValue);
+    lastSentRef.current = null;
   }, [serverValue]);
 
   // A "change" event is committed on blur (and on Enter for single-line
-  // inputs) — not per keystroke.
+  // inputs) — not per keystroke, and never twice for the same draft.
   const commit = () => {
-    if (draft !== serverValue) {
+    if (draft !== serverValue && draft !== lastSentRef.current) {
+      lastSentRef.current = draft;
       send(eventMessageFor(node, "change", draft));
     }
   };
@@ -307,6 +347,21 @@ function TableNode({ node }: { node: UINode }) {
   );
 }
 
+/**
+ * Stack of currently open modals, in mount order (Phase 6). Only the
+ * topmost (last) modal answers keyboard events: with several modals
+ * open, Escape must close just the top one — before Phase 6 every
+ * open modal had its own window-level Escape listener, so one press
+ * closed them all.
+ */
+const openModalStack: object[] = [];
+
+/** Elements that can take keyboard focus inside a dialog. */
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), ' +
+  'select:not([disabled]), textarea:not([disabled]), ' +
+  '[tabindex]:not([tabindex="-1"])';
+
 function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
   const send = env.send;
   const titleId = `${node.id}-title`;
@@ -315,7 +370,6 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
 
   // Focus management: on open, move focus into the dialog; on close
   // (unmount), restore focus to whatever had it before the dialog opened.
-  // A full focus trap is Phase 6 a11y scope — see PROJECT_STATUS.md.
   useEffect(() => {
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -327,15 +381,56 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
     };
   }, []);
 
-  // Escape closes the dialog (client → server "close" event).
+  // Focus trap + Escape (Phase 6): while this modal is the topmost
+  // open one, Tab/Shift+Tab cycle through its focusable elements and
+  // Escape closes only it. Non-topmost modals ignore both keys.
   useEffect(() => {
+    const entry = {};
+    openModalStack.push(entry);
     const onKeyDown = (event: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== entry) {
+        return; // another modal is on top of this one
+      }
       if (event.key === "Escape") {
-        send(eventMessageFor(node, "close"));
+        close();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (!dialog) {
+        return;
+      }
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        return;
+      }
+      const index =
+        document.activeElement instanceof HTMLElement
+          ? focusable.indexOf(document.activeElement)
+          : -1;
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (index === -1 || index === focusable.length - 1) {
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      const position = openModalStack.indexOf(entry);
+      if (position >= 0) {
+        openModalStack.splice(position, 1);
+      }
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [node, send]);
 
   return (
@@ -750,16 +845,20 @@ export function NodeView({
     }
     case "divider":
       return <hr className={classNameFor(node, "zv-divider")} style={styleFor(node)} />;
-    case "metric":
+    case "metric": {
+      const delta = typeof node.props.delta === "string" ? node.props.delta : null;
       return (
         <div className={classNameFor(node, "zv-metric")} style={styleFor(node)}>
           <span className="zv-metric-label">{stringProp(node, "label")}</span>
           <span className="zv-metric-value">{String(node.props.value ?? "")}</span>
-          {typeof node.props.delta === "string" && (
-            <span className="zv-metric-delta">{node.props.delta}</span>
+          {delta !== null && (
+            <span className={`zv-metric-delta zv-metric-delta-${deltaDirection(delta)}`}>
+              {delta}
+            </span>
           )}
         </div>
       );
+    }
     case "table":
       return <TableNode node={node} />;
     case "image":
