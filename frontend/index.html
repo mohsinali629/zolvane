@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Zolvane</title>
+    <!--
+      Theme boot script: sets data-theme from the visitor's stored
+      choice / OS preference before first paint, so the page never
+      flashes the wrong theme. A classic (non-module) same-origin
+      script so it runs during parsing and the Content-Security-Policy
+      can stay script-src 'self'. The data-theme="light" attribute
+      above is only the no-JavaScript fallback.
+    -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>
