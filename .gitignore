@@ -49,6 +49,11 @@ htmlcov/
 # ---- Node / frontend ----
 node_modules/
 frontend/dist/
+# Wheel-build staging directory: the multi-stage Dockerfile stages the
+# pre-built frontend here so the hatch build hook can force-include it
+# in the wheel as zolvane/static/. Never committed — it is regenerated
+# on every wheel build.
+src/zolvane/static/
 dist-ssr/
 *.local
 npm-debug.log*
