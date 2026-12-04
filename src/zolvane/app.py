@@ -989,6 +989,10 @@ class Page:
         session; afterwards an :class:`~zolvane.session.UploadedFile`
         with ``name`` / ``size`` / ``content_type`` / ``read()`` /
         ``text()``. Uploads are dropped when the session expires.
+        Independently of the per-element ``max_bytes``, the total
+        bytes a session holds across all its uploads are capped by
+        the app's ``max_upload_bytes_per_session`` (Phase 6); an
+        upload that would cross that quota is refused with 413.
 
         Two security notes. First, ``accept`` is a **hint-level check
         only**: matching uses the filename extension and the
@@ -1368,18 +1372,59 @@ def _sort_key(value: Any) -> tuple[int, float, str]:
     return (1, 0.0, str(value))
 
 
+def _positive_limit(name: str, value: int) -> int:
+    """Validate one of the ``App`` resource limits (Phase 6)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive int: {value!r}")
+    return value
+
+
 class App:
     """A Zolvane application: a title plus a set of registered pages."""
 
-    def __init__(self, title: str = "Zolvane App", theme: str = "system") -> None:
+    def __init__(
+        self,
+        title: str = "Zolvane App",
+        theme: str = "system",
+        *,
+        max_sessions: int = 1000,
+        max_upload_bytes_per_session: int = 50_000_000,
+        max_stream_chars: int = 1_000_000,
+        max_concurrent_streams: int = 4,
+    ) -> None:
         """``theme`` is the app's initial colour theme: ``"system"``
         (default — follow the visitor's ``prefers-color-scheme``),
         ``"light"`` or ``"dark"``. A visitor's own toggle choice (kept in
-        ``localStorage``) overrides it after their first visit."""
+        ``localStorage``) overrides it after their first visit.
+
+        The keyword-only limits are the Phase 6 resource caps enforced
+        by the server (see docs/THREAT_MODEL.md and ADR 0009):
+
+        * ``max_sessions`` — maximum number of simultaneously live
+          sessions; creation beyond the cap is refused with HTTP 503
+          (expired sessions are reaped before counting).
+        * ``max_upload_bytes_per_session`` — total bytes one session
+          may hold across all its uploaded files; an upload that would
+          cross the cap is refused with HTTP 413.
+        * ``max_stream_chars`` — maximum accumulated characters in one
+          stream key's buffer; a stream that exceeds it is stopped and
+          an SSE ``error`` event is published.
+        * ``max_concurrent_streams`` — maximum number of generator
+          streams running at once in one session; starting another is
+          refused with an SSE ``error`` event.
+        """
         if theme not in _THEMES:
             raise ValueError(f"theme must be one of {_THEMES}: {theme!r}")
         self.title = title
         self.theme = theme
+        self.max_sessions = _positive_limit("max_sessions", max_sessions)
+        self.max_upload_bytes_per_session = _positive_limit(
+            "max_upload_bytes_per_session", max_upload_bytes_per_session
+        )
+        self.max_stream_chars = _positive_limit("max_stream_chars", max_stream_chars)
+        self.max_concurrent_streams = _positive_limit(
+            "max_concurrent_streams", max_concurrent_streams
+        )
         self._pages: dict[str, PageBuilder] = {}
 
     def page(self, path: str) -> Callable[[PageBuilder], PageBuilder]:
