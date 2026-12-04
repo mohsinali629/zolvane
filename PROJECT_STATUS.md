@@ -1,20 +1,21 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-01 (Phase 4)_
+_Last updated: 2026-12-02 (Phase 5)_
 
 ## Current phase
 
-**Phase 4 — Interactivity & state: implemented and verified.** The
-opt-in protocol-2 patch protocol, forms & validation, file upload,
-SSE streaming with generator/async handlers, the deferred tabs /
-sidebar / dataframe components and built-in charts are built on the
-frozen v1 API (additively — ADR 0007) and verified end to end,
-including live checks of the three new examples against real uvicorn
-servers. All Phase 1–3 tests keep passing (protocol 1 is the
-compatibility guarantee). Remaining open items carried from Phase 2:
-a real-browser end-to-end run (no browser in the development
-environment) and pushing to GitHub (a separate step — Phases 2–4 are
-prepared locally, not yet pushed).
+**Phase 5 — CLI, packaging & deployment: implemented and verified.**
+The wheel now bundles the built frontend automatically (hatch build
+hook), `zolvane run` is hardened (`--reload`, `--open`,
+`--proxy-headers`, env defaults, `--workers` refusing anything but
+`1`), a `GET /health` liveness endpoint exists, deployment guides
+cover direct runs, nginx, systemd and Docker, and a CI packaging job
+installs the wheel and serves the examples with no Node present. All
+Phase 1–4 tests keep passing (194 passed). Remaining open items
+carried from Phase 2: a real-browser end-to-end run (no browser in
+the development environment); the Dockerfile is **unverified** (no
+Docker in the environment); and pushing to GitHub (a separate step —
+Phases 2–5 are prepared locally, not yet pushed).
 
 ## Completed milestones
 
@@ -28,9 +29,11 @@ prepared locally, not yet pushed).
 - **Repository inspection (Mode B §B.1)** — target repo
   `mohsinali629/zolvane` initially contained only a `README.md`
   ("# zolvane") and one initial commit on `main`. It now contains the
-  **pushed Phase 1 foundation** (35 of 37 files; `.github/workflows/ci.yml`
-  and `frontend/package-lock.json` still await manual upload because of
-  connector limits). Phases 2–3 are prepared locally and not yet pushed.
+  **pushed Phases 1–4** (head `372a2b9`; the two connector-blocked
+  files `.github/workflows/ci.yml` and `frontend/package-lock.json`
+  were uploaded manually by the maintainer on 2026-12-02 and verified
+  byte-for-byte — CI is now live). Phase 5 is prepared locally and not
+  yet pushed.
 - **Phase 1 foundation files** — governance docs, `pyproject.toml`
   (hatchling, `src/` layout), CLI stub, React/TS/Vite frontend scaffold with
   design tokens, smoke tests, CI workflow, architecture docs, ADRs 0001–0004.
@@ -212,14 +215,64 @@ prepared locally, not yet pushed).
     produces no validation error.
   - **Nit:** session-creation `protocol` must be exactly the int 1
     or 2 — `2.0` and `True` are now rejected with 400.
+- **Phase 5 CLI, packaging & deployment (ADR 0008)** — additive;
+  no frozen v1 behaviour changed:
+  - **Wheel bundles the frontend:** a hatchling custom build hook
+    (`hatch_build.py`, wheel-target only) runs `npm ci && npm run
+    build` at wheel-build time and force-includes the result as
+    `zolvane/static` in the wheel — or reuses a pre-staged
+    `src/zolvane/static/` (the multi-stage Dockerfile stages the
+    frontend there). The server already looked for packaged
+    `static/` first, so no server change was needed. Measured:
+    **wheel 124,593 B** (frontend JS 243.52 kB / CSS 12.97 kB /
+    `index.html` 0.41 kB); **sdist ≈185 kB** (89 files).
+  - **Phase 5 review fixes:** the build hook now validates a
+    pre-staged or freshly built frontend before force-including it
+    (`index.html` + `assets/` + every local `src`/`href` must
+    resolve) and fails the wheel build loudly on an incomplete
+    staging; the Docker image runs as a dedicated non-root `zolvane`
+    user. Docker remains unverified.
+  - **Loud failure:** a wheel build with no Node/npm (and no
+    pre-staged frontend) fails with a clear `RuntimeError` and no
+    wheel is produced; a failed frontend build fails the build the
+    same way. The sdist builds without Node (it carries the frontend
+    source, the lockfile and `hatch_build.py`), and a wheel built
+    from the sdist still builds and bundles the frontend. (Found
+    empirically: copying the built files into `src/zolvane/static/`
+    inside the hook does *not* work — hatchling has already
+    enumerated the package files — so the hook uses
+    `build_data["force_include"]`.)
+  - **Hardened `zolvane run`:** `--reload` (uvicorn reloader via the
+    `zolvane.cli:_reload_app` factory, which re-loads the app file
+    on every reload — verified live: an edit to the app file changed
+    the served heading), `--open`, `--proxy-headers`, `ZOLVANE_HOST`
+    / `ZOLVANE_PORT` env defaults, `--workers` refusing anything but
+    `1` with a clear error, port-in-use refused before starting
+    (exit 1), `zolvane --version` (`zolvane 0.1.0.dev0`).
+  - **`GET /health`** returns `{"status": "ok"}` — a liveness check
+    for proxies, systemd and Docker; it answers even without a built
+    frontend and says nothing about session health.
+  - **Deployment guides:** `docs/DEPLOYMENT.md` (direct run, nginx
+    with WebSocket upgrade + unbuffered SSE + 3600 s read timeout,
+    systemd unit, health check, the single-worker limitation stated
+    plainly, auth/rate-limiting in front) and a multi-stage
+    `Dockerfile` + `docker-compose.yml`. **The Docker files are
+    unverified** — no Docker is available in the development
+    environment — and CI deliberately has no Docker job until they
+    are verified.
+  - **CI packaging job:** builds the wheel, installs it in a fresh
+    venv and runs the packaging tests with Node removed from the
+    server process's PATH (the tests assert Node is genuinely
+    unreachable there).
 
 ## Test status
 
-Verified locally on 2026-12-01 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-02 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **181 passed** (167 Phase 1–4 + 14 Phase 4 review-fix regressions: 9 unit, 4 integration, 1 real-server stream-failure check) |
+| Python tests | `pytest` | ✅ **194 passed, 6 skipped** (181 Phase 1–4 + 13 new Phase 5 CLI/health/e2e tests; the 6 skipped are the gated packaging tests, run separately) |
+| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
@@ -228,6 +281,15 @@ Verified locally on 2026-12-01 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 | Frontend tests | `npx vitest run` | ✅ **33 passed** (15 Phase 1–3 + 9 patch/applyStreamText + 9 Phase 4 renderer) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` + JS 243.52 kB / CSS 12.97 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
+| Wheel build | `python -m build` | ✅ wheel 124,593 B + sdist ≈185 kB (89 files); wheel contains `zolvane/static/index.html` + JS/CSS assets; no staging dir left in the checkout |
+| No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
+| Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
+| sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
+| Wheel from sdist | unpack sdist, `python -m build --wheel` | ✅ contains `zolvane/static/index.html` + JS/CSS assets |
+| CLI `--reload` | real server, edit app file | ✅ serves, then picks up the edit (heading changes `Version one` → `Version two`) without a restart |
+| CLI port-in-use | second server on the same port | ✅ exits 1 with "already in use" |
+| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0.dev0` |
+| Health check | `GET /health` | ✅ 200 `{"status": "ok"}` |
 | Patch budget | differ test on a 322-node tree, one text change | ✅ patch reply **110 B** vs tree reply **31,364 B** = **0.35%** (budget ≤ 10%) |
 | Live check (a) | `zolvane run examples/streaming.py` + httpx SSE + real WebSocket | ✅ subscribed to `/events`, clicked Generate: all 22 `stream` events arrived in order with the accumulated `text` growing word by word, then a `refresh` event; the final `GET tree` stream_output text equals the full answer |
 | Live check (b) | `zolvane run examples/form.py` + real WebSocket | ✅ invalid submit → reply tree carried `error` on exactly the name and email nodes, `effects: []` and no summary (on_submit NOT called); corrected submit → success toast effect and the `Welcome, Ada! (ada@example.com), age 18.` summary |
@@ -327,9 +389,16 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   creation cap / rate limiting is on the Phase 6 hardening list; until
   then, production deployments need their own auth and rate limiting in
   front (see docs/ARCHITECTURE.md, "Security posture").
-- The styled UI requires the frontend to be built (`frontend/dist`);
-  without a build, `/` serves an explanatory placeholder page (the API
-  still works). Bundling the built frontend into the wheel is Phase 5.
+- **Docker is unverified:** the multi-stage `Dockerfile` and
+  `docker-compose.yml` (Phase 5) have never been built or run — no
+  Docker binary exists in the development environment. They are
+  reviewed-but-unrun examples; build the image and run the counter
+  example in it before relying on them. CI has no Docker job until
+  the Dockerfile is verified.
+- The styled UI requires a built frontend: an installed wheel bundles
+  it (Phase 5), but an editable install without a frontend build
+  still serves the explanatory placeholder page at `/` (the API
+  still works) until `npm run build` is run in `frontend/`.
 - Text-like inputs (`text_input`, `number_input`) commit `change` on
   blur/Enter, `textarea` on blur only; `select`/`checkbox`/`slider`
   commit immediately. A slider drag therefore produces one event (and
@@ -385,7 +454,14 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 1. Browser E2E test once a browser/Playwright is available (also closes
    the visual both-themes / responsive-layout verification honestly).
-2. Push Phases 2–4 to `mohsinali629/zolvane` (separate step), and complete
-   the two pending Phase 1 manual uploads (CI workflow, package-lock).
-3. Phase 5: CLI, packaging & deployment (wheel bundles the built
-   frontend, `zolvane run` hardening, deployment guides).
+2. Push Phase 5 to `mohsinali629/zolvane` (separate step).
+3. Verify the Dockerfile: build the image and run the counter example
+   in it on a machine with Docker, then add the CI Docker job.
+4. Phase 6: quality, security, accessibility, performance (full test
+   matrix, threat review, a11y audit incl. modal focus trap, session
+   creation cap / rate limiting, measured benchmarks).
+
+Note: `/tmp` in this development environment is a small (512 MB)
+tmpfs. Packaging tests create venvs and isolated build environments,
+so run them with `TMPDIR` pointed at a roomier disk (see
+`tests/README.md`).
