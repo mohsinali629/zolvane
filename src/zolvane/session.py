@@ -132,6 +132,12 @@ class Session:
         # queue receives (event_name, data) pairs from the server's
         # publish helper while its /events connection is open.
         self.sse_queues: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+        # Number of generator streams currently running for this
+        # session (Phase 6): the server increments it when a stream
+        # starts and decrements it when the stream's task ends, and
+        # refuses to start more than the app's
+        # ``max_concurrent_streams`` at once.
+        self.active_streams: int = 0
         now = time.monotonic()
         self.created_at = now
         self.last_seen = now
@@ -205,6 +211,15 @@ class SessionStore:
         for session_id in expired:
             del self._sessions[session_id]
         return len(expired)
+
+    def live_count(self) -> int:
+        """The number of live sessions, after reaping expired ones.
+
+        Used by the server to enforce the app's ``max_sessions`` cap
+        (Phase 6): expired sessions never count against the cap.
+        """
+        self.prune_expired()
+        return len(self._sessions)
 
     def __len__(self) -> int:
         return len(self._sessions)
