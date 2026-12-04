@@ -36,3 +36,9 @@ while we investigate and prepare a fix.
   production CDN dependencies.
 - No secrets in the repository: credentials, tokens and keys must never be
   committed (see `.gitignore`).
+- Sessions are bearer capabilities, and unauthenticated resource use is
+  bounded by explicit caps (live sessions, per-session upload bytes,
+  stream buffer size and concurrency) — see `docs/THREAT_MODEL.md` for
+  the full threat model, including what Zolvane deliberately does
+  **not** protect against (authentication, TLS and network rate
+  limiting are deployer responsibilities).
