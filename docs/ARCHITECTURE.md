@@ -1,6 +1,6 @@
 # Zolvane Architecture
 
-> Status: Phase 4 (interactivity & state built). The backend modules,
+> Status: Phase 5 (CLI, packaging, deployment built). The backend modules,
 > wire protocol, session handling and rendering lifecycle below
 > describe the system **as built**.
 
@@ -49,7 +49,11 @@ in sync with Python-side component state over a persistent connection.
   - `zolvane.validators` — form field validators (Phase 4): callables
     `(value) -> str | None` (`required`, `min_length`, `max_length`,
     `email`, `number_range`), exposed as `zolvane.validators`.
-  - `zolvane.cli` — `zolvane run app.py` (module loader + uvicorn).
+  - `zolvane.cli` — `zolvane run app.py` (module loader + uvicorn),
+    hardened in Phase 5: `--reload`, `--open`, `--proxy-headers`,
+    `ZOLVANE_HOST`/`ZOLVANE_PORT` env defaults, `--workers` refusing
+    anything but `1`, port-in-use and import-failure errors
+    (exit 1), `--version`.
 - **Validation:** incoming WebSocket messages are parsed as JSON and
   validated field by field in `zolvane.server.validate_event_message`
   (plain checks in Phase 2; no client data is ever `eval`/`exec`'d).
@@ -58,8 +62,9 @@ in sync with Python-side component state over a persistent connection.
 
 - React 19 + TypeScript (strict) + Vite.
 - The frontend is **built once, at framework build time**, and the compiled
-  assets ship inside the Python wheel (`src/zolvane/static/`). End users
-  never install Node or run a build.
+  assets ship inside the Python wheel (`zolvane/static/` in the installed
+  package). End users never install Node or run a build. See
+  "Packaging" below for how the wheel build works.
 - The frontend is a generic renderer: it receives complete UI trees from
   the server and renders the built-in component library. It contains no
   app-specific code. (Phase 4: it also applies patch replies to its
@@ -71,9 +76,11 @@ in sync with Python-side component state over a persistent connection.
 
 ## Communication (as built; Phase 4 additions marked)
 
-- **Initial load:** HTTP GET serves the built frontend (`frontend/dist`,
-  or a placeholder page explaining how to build it if the build is
-  missing). The client then creates a session:
+- **Initial load:** HTTP GET serves the built frontend (the packaged
+  `zolvane/static/` in an installed wheel, or the repo's
+  `frontend/dist` for editable installs — or a placeholder page
+  explaining how to build it if no build exists anywhere). The client
+  then creates a session:
   `POST /api/sessions` with body `{"path": "/"}` →
   `{"session_id": "...", "tree": {...}}`, and opens
   `WebSocket /ws/{session_id}`. **(Phase 4)** The creation body may
@@ -255,6 +262,62 @@ in sync with Python-side component state over a persistent connection.
   theme is designed to look complete without them, and no Tailwind
   classes are ever required from Python.
 
+## Packaging (Phase 5)
+
+- **Wheel layout.** The wheel contains the Python package plus the
+  built frontend as `zolvane/static/` (`index.html` + `assets/*.js` /
+  `*.css`). Measured: wheel 124,593 B (frontend JS 243.52 kB, CSS
+  12.97 kB, `index.html` 0.41 kB); sdist ≈183 kB.
+- **Build hook.** `hatch_build.py` is a hatchling custom build hook,
+  scoped to the wheel target (`[tool.hatch.build.targets.wheel.hooks.custom]`
+  in `pyproject.toml`). It either reuses a pre-staged
+  `src/zolvane/static/` (the multi-stage Dockerfile stages the
+  frontend there) or runs `npm ci && npm run build` in `frontend/`
+  and force-includes the result as `zolvane/static` in the wheel.
+  The hook **fails loudly** — a missing Node/npm (with no pre-staged
+  frontend) or a failed frontend build fails the wheel build with a
+  clear error; a wheel never silently ships without a frontend.
+  (Implementation note, found empirically: copying the built files
+  into `src/zolvane/static/` during the hook does *not* work —
+  hatchling has already enumerated the package files by then — so the
+  hook uses `build_data["force_include"]`, the documented mechanism.)
+- **sdist.** Building an sdist needs no Node (the hook is
+  wheel-target-only). The sdist carries the frontend source, the
+  lockfile and `hatch_build.py`; a wheel built from the sdist still
+  builds and bundles the frontend. The staging directory
+  `src/zolvane/static` is excluded from the sdist and gitignored.
+- **Serving.** `_discover_frontend_dist()` checks the packaged
+  `zolvane/static/` first, then the repo's `frontend/dist` (editable /
+  development installs). An installed wheel therefore serves the real
+  UI with no Node on PATH and no checkout present — verified by the
+  packaging tests. Without any built frontend, `/` serves the
+  explanatory placeholder page (the API still works).
+- **CLI.** `zolvane run app.py [--host] [--port] [--reload]
+  [--workers 1] [--open] [--proxy-headers]`; `zolvane --version`.
+  `--reload` runs uvicorn's reloader against the
+  `zolvane.cli:_reload_app` factory, which re-loads the app file from
+  the `ZOLVANE_RELOAD_APP_FILE` env var on every reload. `--workers`
+  accepts only `1` (sessions live in process memory — see "Session
+  handling"). `--open` polls until the server answers, then opens the
+  URL in a browser. The server binds to localhost by default.
+- **Health check.** `GET /health` returns `{"status": "ok"}` — a
+  liveness check for proxies, systemd and Docker; it answers even
+  without a built frontend and says nothing about session health.
+- **Deployment.** Single-worker only (see `docs/DEPLOYMENT.md`):
+  one process, no replica load-balancing, sessions lost on restart,
+  auth/rate-limiting in front until Phase 6. A multi-stage Dockerfile
+  + `docker-compose.yml` are included but **unverified** (no Docker in
+  the development environment) — they must be built and run before
+  anyone relies on them, and CI has no Docker job until then.
+- **Packaging tests.** `tests/packaging/test_wheel.py` (gated behind
+  `ZOLVANE_PACKAGING_TESTS=1`; slow — real builds): the wheel
+  contains the frontend; a wheel build without Node fails loudly; the
+  sdist builds without Node and carries the frontend source; a wheel
+  built from the sdist contains the frontend; and the headline test —
+  install the wheel in a fresh venv and serve the counter + greeting
+  examples with Node removed from the server process's PATH (the
+  test asserts Node is genuinely unreachable there).
+
 ## Session handling (as built in Phase 2)
 
 - Every browser client gets an opaque session id
@@ -310,8 +373,10 @@ in sync with Python-side component state over a persistent connection.
   A creation cap / rate limiting is on the Phase 6 hardening list, and
   production deployments should put their own authentication and rate
   limiting in front of Zolvane until then.
-- Secure defaults: dev server binds to localhost; production guidance in the
-  docs will cover TLS termination and proxy headers.
+- Secure defaults: dev server binds to localhost; production guidance
+  (TLS termination at the proxy, `--proxy-headers` only behind a
+  trusted proxy, auth/rate-limiting in front) is in
+  `docs/DEPLOYMENT.md`.
 - All event payloads are validated server-side; component props are typed.
 - Assets are self-hosted (bundled), never loaded from production CDNs.
 - No secrets in client-visible state: only explicitly exposed state is
