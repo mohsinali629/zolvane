@@ -1049,7 +1049,12 @@ def create_app(
                 while True:
                     try:
                         event, data = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    except TimeoutError:
+                    except asyncio.TimeoutError:
+                        # asyncio.TimeoutError, not the builtin: on Python
+                        # 3.10 wait_for raises the asyncio class, which was
+                        # only unified with TimeoutError in 3.11. Catching
+                        # the asyncio name works on every supported version
+                        # (it is an alias of the builtin from 3.11 on).
                         yield ": keep-alive\n\n"
                         continue
                     yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
