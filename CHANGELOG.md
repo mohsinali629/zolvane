@@ -129,6 +129,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the fix is correct on every supported version). CI on 3.11–3.13,
   the frontend job and the packaging job were green; the 3.10 job is
   the regression guard for this class of bug.
+- **SSE integration test hung on Python 3.10** (found while
+  verifying the fix above; reproduced locally on CPython 3.10.22):
+  with the keep-alive fixed, the stream correctly stays open — and
+  Starlette 1.7's test transport (the version pip resolves for
+  Python 3.10; newer Starlette requires a newer Python) blocks
+  forever when a test enters `TestClient.stream` over an infinite
+  SSE response. The application itself was never at fault: the
+  real-server e2e tests exercise the same endpoint on 3.10 without
+  issue. The one affected test now drives a real uvicorn server
+  instead of the test transport. Full suite on 3.10 after the
+  change: 230 passed + 6 skipped in ~22 s (previously: hang).
 - **Phase 7 independent-review fixes** (docs and examples only; no
   framework code changed):
   - **ai_chat keyword matching is whole-word:** the canned replies
