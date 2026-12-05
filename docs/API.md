@@ -1,0 +1,570 @@
+# Zolvane API Reference
+
+_Last updated: 2026-12-05 (Phase 7). This reference is checked
+against the code by the documentation tests: every public name
+exported from `zolvane` and every public `Page` method must appear
+here, or the test suite fails._
+
+```python
+import zolvane as ui
+```
+
+The package exports exactly five names (`zolvane.__all__`):
+
+| Name | Kind |
+| ---- | ---- |
+| `App` | The application object: pages, theme, resource limits |
+| `Page` | The per-render builder object passed to page functions |
+| `UploadedFile` | A file uploaded by a session's browser |
+| `validators` | The `zolvane.validators` module (form field validators) |
+| `__version__` | The package version string (`zolvane.__version__`) |
+
+## Common parameters
+
+Most `Page` methods accept these optional parameters; they are
+documented once here and not repeated under every method:
+
+- `key` — pin the element's identity. A keyed element's id is
+  `key-<key>` instead of its call-order position, so conditional
+  elements elsewhere in the builder can never shift its stored value
+  or handler binding. Keys must match `[A-Za-z0-9][A-Za-z0-9_-]*` and
+  be unique within a render (duplicates raise `ValueError`). See
+  *Element identity* in [GUIDE.md](GUIDE.md).
+- `classes` — extra CSS class names appended to the element's
+  built-in classes (for your own stylesheet).
+- `style` — a dict of CSS properties with **kebab-case** names,
+  e.g. `{"margin-top": "1rem"}`. Values must be strings or numbers.
+
+Neither hook is ever required: the default theme is designed to look
+complete with neither.
+
+**Handlers** are zero-argument callables everywhere (`on_click`,
+`on_change`, `on_submit`). A handler may be a plain function, a
+coroutine function (awaited), or — for `button` only, with
+`stream_into=` — a generator function (streamed).
+
+**Commit semantics** for inputs: a *change* event stores the new
+value, re-renders, runs `on_change`, re-renders again, and replies.
+Text-like inputs commit on blur/Enter; `select`, `checkbox` and
+`slider` commit immediately. See the table in
+[GUIDE.md](GUIDE.md#inputs-and-the-return-value-model).
+
+---
+
+## `App`
+
+The application object. Create one per app file and register pages
+on it:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Counter")
+```
+
+### Constructor
+
+```
+App(
+    title: str = "Zolvane App",
+    theme: str = "system",
+    *,
+    max_sessions: int = 1000,
+    max_upload_bytes_per_session: int = 50_000_000,
+    max_stream_chars: int = 1_000_000,
+    max_concurrent_streams: int = 4,
+)
+```
+
+Parameters:
+
+- `title` — the application title (shown by the frontend shell).
+- `theme` — the initial colour theme: `"system"` (follow the
+  visitor's `prefers-color-scheme`), `"light"` or `"dark"`. Anything
+  else raises `ValueError`. A visitor's own toggle choice (kept in
+  the browser's `localStorage`) overrides it after their first visit.
+- `max_sessions` — maximum number of simultaneously live sessions.
+  Session creation beyond the cap is refused with HTTP 503; expired
+  sessions are reaped before counting.
+- `max_upload_bytes_per_session` — total bytes one session may hold
+  across all its uploaded files; an upload that would cross the cap
+  is refused with HTTP 413 (replacing a file frees its old bytes).
+- `max_stream_chars` — maximum accumulated characters in one stream
+  key's buffer; a stream that exceeds it is stopped and an SSE
+  `error` event is published.
+- `max_concurrent_streams` — maximum generator streams running at
+  once in one session; starting another is refused with an SSE
+  `error` event.
+
+All four limits must be positive ints (bools are rejected); invalid
+values raise `ValueError` at construction. The limits are also
+readable as attributes: `app.title`, `app.theme`, `app.max_sessions`,
+`app.max_upload_bytes_per_session`, `app.max_stream_chars`,
+`app.max_concurrent_streams`.
+
+### Methods
+
+#### `app.page(path)`
+
+```
+app.page(path: str) -> Callable[[PageBuilder], PageBuilder]
+```
+
+Decorator registering a page builder for `path` (which must start
+with `"/"`). Registering the same path twice raises `ValueError` —
+it never silently overwrites. Returns the builder unchanged, so the
+decorated function stays usable.
+
+```python
+@app.page("/")
+def home(page: ui.Page) -> None:
+    page.heading("Home")
+```
+
+#### `app.builder_for(path)`
+
+```
+app.builder_for(path: str) -> PageBuilder | None
+```
+
+Return the builder registered for `path`, or `None`. (Used by the
+runtime; app code rarely needs it.)
+
+#### `app.render(session)`
+
+```
+app.render(session: Session) -> Tree
+```
+
+Run the builder for the session's path, store the resulting tree,
+handler registry, element map and input specs on the session, and
+return the tree. Raises `LookupError` if no page is registered for
+the session's path. (The server's render entry point.)
+
+#### `app.paths`
+
+Property: the sorted list of registered page paths.
+
+---
+
+## `Page`
+
+The builder object. A **new `Page` is created for every render** of a
+session — app code must not store it or share it between sessions.
+Page functions receive it as their only argument.
+
+### `page.state`
+
+The owning session's state dict (`dict[str, Any]`). Mutations persist
+across that session's events and are never visible to other
+sessions. See *Per-session state* in [GUIDE.md](GUIDE.md).
+
+### Containers
+
+Containers are context managers: elements built inside the `with`
+block become the container's children, nesting to the innermost open
+container.
+
+#### `page.row(*, classes=None, style=None)`
+
+Lay out children horizontally (wraps; stacks on narrow screens).
+Returns a context manager.
+
+```python
+with page.row():
+    page.button("One", on_click=one)
+    page.button("Two", on_click=two)
+```
+
+#### `page.column(*, classes=None, style=None)`
+
+Lay out children vertically in a flex column. Returns a context
+manager.
+
+#### `page.card(title=None, *, classes=None, style=None)`
+
+A raised surface grouping related children, with an optional
+`title`. Returns a context manager.
+
+#### `page.grid(columns=2, *, classes=None, style=None)`
+
+Lay out children in a grid of `columns` (an int from 1 to 6; other
+values raise `ValueError`) equal columns. The grid collapses to a
+single column on narrow screens. Returns a context manager.
+
+#### `page.sidebar(*, classes=None, style=None)`
+
+A sidebar region, rendered as an `<aside>`: the app shell lays the
+page out as a flex row — a top-level sidebar's content becomes the
+aside (fixed width from the `--zv-sidebar-width` token, collapsing
+to full width under the mobile breakpoint) and the other top-level
+children form the main column. Returns a context manager.
+
+#### `page.tab_group(*, key=None, classes=None, style=None)`
+
+Group `page.tab(...)` sections under one tab header row. The active
+tab index is framework state on the session, keyed by the group's
+element id — pin it with `key=` if the group is conditional. Only
+the active tab's children reach the tree; inactive tabs' children
+are built but not rendered (so ids and values never shift when tabs
+switch). Returns a context manager.
+
+#### `page.tab(label, *, classes=None, style=None)`
+
+One tab inside a `page.tab_group(...)` block (calling it outside one
+raises `ValueError`). The tab node is the header button's target:
+clicking a header activates that tab. Returns a context manager for
+the tab's content.
+
+```python
+with page.tab_group():
+    with page.tab("First"):
+        page.text("First panel.")
+    with page.tab("Second"):
+        page.text("Second panel.")
+```
+
+#### `page.modal(modal_id, title, *, classes=None, style=None)`
+
+A modal dialog, rendered only while it is open. `modal_id` must be
+a non-empty string. Visibility is framework state (not
+`page.state`): open and close it with `page.open_modal(modal_id)` /
+`page.close_modal(modal_id)`. The dialog renders with
+`role="dialog"` / `aria-modal`, traps keyboard focus while open,
+and closes on its built-in close button, a backdrop click, or
+Escape (only the topmost open modal answers Escape). Children of a
+closed modal are built (so the builder code runs uniformly) but not
+rendered — and the modal consumes an element id in both states, so
+toggling it never shifts other elements' ids. Returns a context
+manager.
+
+#### `page.open_modal(modal_id)`
+
+Open the modal with id `modal_id` on the next render. Safe to call
+from an event handler (the common case) or during a builder run.
+Returns `None`.
+
+#### `page.close_modal(modal_id)`
+
+Close the modal with id `modal_id` on the next render. Returns
+`None`.
+
+### Display
+
+#### `page.heading(text, level=1, *, classes=None, style=None)`
+
+Add a heading, rendered as `<h1>`–`<h3>` per `level` (1, 2 or 3;
+other values raise `ValueError`). Returns `None`.
+
+#### `page.text(text, *, classes=None, style=None)`
+
+Add a paragraph of text. Returns `None`.
+
+#### `page.badge(text, variant="info", *, classes=None, style=None)`
+
+Add a small status badge. `variant` is one of `"info"` (default),
+`"success"`, `"warning"`, `"danger"`, `"neutral"`; anything else
+raises `ValueError`. Returns `None`.
+
+#### `page.divider(*, classes=None, style=None)`
+
+Add a horizontal rule separating sections. Returns `None`.
+
+#### `page.metric(label, value, delta=None, *, classes=None, style=None)`
+
+Add a big-number metric with a `label` and an optional `delta`
+line. `value` should be a JSON scalar (anything else is
+stringified). The delta is coloured by its sign: a leading
+`+`/positive value renders in the success colour, a leading
+`-`/negative in the danger colour, zero or a plain label in a
+neutral colour. Returns `None`.
+
+```python
+page.metric("Total revenue", "$12,400", delta="+8.1% vs last month")
+```
+
+#### `page.table(rows, columns=None, *, classes=None, style=None)`
+
+Add a data table (rendered as a real `<table>`). `rows` is either a
+list of dicts (the header comes from the **first row's keys**, or
+`columns` if given; keys that appear only in later rows are dropped,
+and keys missing from a row render as empty cells) or a list of row lists
+(`columns` supplies the header; without it there is no header row).
+Mixing dict rows and list rows raises `ValueError`; ragged list
+rows are padded with empty strings. Cell values must be JSON
+scalars; anything else is stringified. Returns `None`.
+
+#### `page.image(src, alt, *, classes=None, style=None)`
+
+Add an image. `alt` is a **required** parameter (pass `alt=""` only
+for purely decorative images) so alternative text is never
+forgotten silently. Returns `None`.
+
+#### `page.dataframe(rows, columns=None, page_size=10, *, key=None, classes=None, style=None)`
+
+Add a sortable, paginated data table. Rows follow `page.table`
+semantics. Clicking a column header toggles server-side sorting by
+that column (ascending, then descending); when the rows exceed
+`page_size` (a positive int), a footer shows Previous / Next
+buttons and "Page x of y". Sort and page state are framework state
+on the session, keyed by this element's id — use `key=` to pin the
+identity if the dataframe is conditional. Two dataframes (or two
+sessions) never share sort/page state. Returns `None`.
+
+```python
+page.dataframe(rows, page_size=5, key="sales")
+```
+
+#### `page.chart(kind, data, title=None, *, classes=None, style=None)`
+
+Add a built-in chart — intentionally minimal, no libraries. `kind`
+is `"bar"` or `"line"` (anything else raises `ValueError`); `data`
+is a non-empty list of `{"label": str, "value": number}` points
+(values must be finite numbers; bools are rejected). The frontend
+renders an inline SVG chart with `role="img"`, an aria-label
+summarising the data, and a visually hidden data table. Returns
+`None`.
+
+```python
+page.chart("bar", [{"label": "Jan", "value": 10}, {"label": "Feb", "value": 14}])
+```
+
+### Inputs
+
+Every input returns its **current value**: the value most recently
+committed by this session's browser (coerced server-side), or the
+default before the first change. All inputs accept `on_change=` (a
+zero-argument handler run after a committed change) and the common
+parameters.
+
+#### `page.text_input(label, value="", on_change=None, placeholder=None, disabled=False, *, key=None, classes=None, style=None, validate=None)`
+
+Add a labelled text input and return its current value as a `str`.
+Commits on **blur or Enter**, never per keystroke. `placeholder` is
+the input's placeholder text; a `disabled` input renders disabled
+and the server rejects change events targeting it. `validate` is an
+optional validator callable (see `validators`). Returns `str`.
+
+#### `page.textarea(label, value="", on_change=None, *, key=None, classes=None, style=None, validate=None)`
+
+Add a multi-line text area and return its current value as a `str`.
+Like `text_input`, except that change commits on **blur only** —
+Enter inserts a newline, so it cannot be a commit key.
+
+#### `page.number_input(label, value=0, on_change=None, *, key=None, classes=None, style=None, validate=None)`
+
+Add a numeric input and return its current value as a number
+(`int` or `float`). Commits on blur or Enter. The browser sends the
+typed text; the server parses it and rejects non-numeric (and
+non-finite) values with an error reply, leaving the stored value
+unchanged.
+
+#### `page.select(label, options, value=None, on_change=None, *, key=None, classes=None, style=None, validate=None)`
+
+Add a dropdown and return the selected option as a `str`.
+`options` must be a non-empty list of strings (else `ValueError` /
+`TypeError`); `value` defaults to the first option and must be one
+of them. Changes commit **immediately** when the user picks an
+option; the server rejects values not in `options`.
+
+#### `page.checkbox(label, value=False, on_change=None, *, key=None, classes=None, style=None)`
+
+Add a checkbox and return its current checked state as a `bool`.
+Changes commit **immediately** when the box is toggled.
+
+#### `page.slider(label, min=0, max=100, value=None, on_change=None, *, key=None, classes=None, style=None)`
+
+Add a range slider and return its current value as a number.
+`max` must be greater than `min` (else `ValueError`); `value`
+defaults to `min` and is clamped into range. Changes commit
+**immediately** as the slider moves; the server clamps committed
+values into `[min, max]`.
+
+#### `page.file_upload(label, accept=None, max_bytes=5_000_000, on_change=None, *, key=None, classes=None, style=None)`
+
+Add a file picker and return the uploaded file — an
+`UploadedFile` — or `None` until a file has been uploaded in this
+session. `max_bytes` (a positive int) is the per-file limit: larger
+files are refused with HTTP 413 (checked before the body is parsed,
+and again after). `accept` is a comma-separated list of extensions
+(`".txt"`) and/or MIME types, checked against the filename extension
+and the client-asserted content type — a **hint-level check only,
+not a security boundary** (no content sniffing); validate untrusted
+content yourself. The bytes are held in the session's memory (never
+persisted or written to a path by the framework; the multipart
+transport may transiently spool large parts to a temp file while
+parsing) and dropped when the session expires. The session's total
+held upload bytes are additionally capped by the app's
+`max_upload_bytes_per_session`. Returns `UploadedFile | None`.
+
+### Actions and feedback
+
+#### `page.button(label, on_click, variant="primary", disabled=False, *, key=None, classes=None, style=None, stream_into=None)`
+
+Add a button. `on_click` is required and must be callable (else
+`TypeError`): a zero-argument sync or coroutine function, or a
+generator function — in that case `stream_into` is required and
+names the `page.stream_output` key the yielded chunks stream into
+(a generator without `stream_into` raises `ValueError`; async
+generator functions are not supported and fail at dispatch time).
+`variant` is `"primary"` (default), `"secondary"` or `"danger"`. A
+`disabled` button renders disabled and registers no handler. While
+a click reply is outstanding, the frontend marks the button busy
+(`aria-busy`, disabled, spinner). Returns `None`.
+
+#### `page.toast(message, variant="info")`
+
+Queue a one-shot toast notification. `variant` is `"info"`
+(default), `"success"` or `"error"` (error toasts render with
+`role="alert"`). A toast is an *effect*, not a tree node: it rides
+the `effects` list of the reply that ends the current dispatch (or
+the session-creation reply) and is delivered **exactly once**. At
+most 20 toasts may be queued per session at once; calls beyond the
+cap are dropped silently until the queue drains. Returns `None`.
+
+#### `page.progress(value, max=100, *, classes=None, style=None)`
+
+Add a determinate progress bar (`role="progressbar"`). `max` must
+be positive (else `ValueError`); `value` is clamped into
+`[0, max]`. Returns `None`.
+
+#### `page.spinner(label="Loading…", *, classes=None, style=None)`
+
+Add an indeterminate loading spinner with the accessible `label`.
+Returns `None`.
+
+#### `page.stream_output(key, text="", *, classes=None, style=None)`
+
+Add a streaming text region identified by `key` (a non-empty
+string; note this `key` is the *stream* key — it names the buffer,
+and is not the element-identity `key=` parameter, which this method
+does not take). The region displays the session's accumulated
+buffer for the key (initialised to `text` the first time the key is
+seen). A generator button handler registered with `stream_into=key`
+appends chunks to the buffer; because the buffer is server-side
+session state, the full text is part of every render and survives
+reconnects. Returns the current buffer as a `str`.
+
+### Forms
+
+#### `page.form(on_submit, *, key=None, classes=None, style=None)`
+
+Group inputs into a validated form. Every input built inside the
+`with` block registers as a field of the form. `on_submit` must be
+callable (else `TypeError`); it is a zero-argument handler (sync or
+async) that runs **only when every field's validator passes** — it
+reads the field values from the input return values captured by the
+builder closure (the submit dispatch stores the submitted values
+and re-renders before calling it) or from `page.state`. On failure,
+each failing field's error is attached to its node and rendered
+under the field (`aria-invalid="true"`, `role="alert"`), and
+`on_submit` is not called. Returns a context manager.
+
+```python
+with page.form(on_submit=save):
+    name = page.text_input("Name", validate=ui.validators.required())
+    page.submit_button("Save")
+```
+
+#### `page.submit_button(label, variant="primary", disabled=False, *, key=None, classes=None, style=None)`
+
+Add the submit button for the enclosing `page.form(...)`. Must be
+called inside a `with page.form(...)` block (else `ValueError`).
+Clicking it makes the frontend collect the form subtree's current
+input values and fire the form's `submit` event. `variant` and
+`disabled` behave as on `page.button`. Returns `None`.
+
+---
+
+## `UploadedFile`
+
+Returned by `page.file_upload(...)`. The bytes are held in session
+memory, owned by the session: the framework never persists them or
+writes them to a path, and they are dropped when the session
+expires. (Transport caveat: Starlette's multipart parser may
+transiently spool a large part — over roughly 1 MB — to a temp file
+while the request is being parsed; that spool file is the parser's,
+not framework storage.)
+
+Attributes:
+
+- `name` — the client-supplied file name. **Attacker-controlled
+  metadata**: treat it as untrusted input, and never use it as a
+  filesystem path without sanitising it first.
+- `size` — the file size in bytes (`int`).
+- `content_type` — the client-asserted content type (`str`).
+
+Methods:
+
+#### `uploaded.read()`
+
+Return the file's raw bytes (`bytes`).
+
+#### `uploaded.text(encoding="utf-8")`
+
+Decode the file's bytes as text and return a `str` (UTF-8 by
+default).
+
+---
+
+## `zolvane.validators`
+
+Field validators for forms, also reachable as `ui.validators`. A
+validator is a callable `(value) -> str | None`: it returns an error
+message when the value is invalid, or `None` when it passes. Pass
+one to an input's `validate=` parameter. Validators receive the
+input's **coerced** value (a `str` for text-like inputs,
+`int`/`float` for number inputs). They run on form submit for every
+field of the form, and again on a field's `change` event once that
+field has been validated (an error state, or a submit attempt on its
+form), so errors clear as the user fixes them. Most validators
+treat an empty value (`None` or `""`) as *absent* and pass it —
+combine them with `validators.required()` when a field is
+mandatory. One `validate=` callable per input is the current model;
+chain manually if a field needs several checks.
+
+The type alias is exported as `validators.Validator`
+(`Callable[[Any], str | None]`), for annotating your own
+validators.
+
+#### `validators.required(msg="This field is required")`
+
+Fail when the value is missing or blank: `None`, an empty or
+whitespace-only string, and an empty collection all count as
+missing.
+
+#### `validators.min_length(n, msg=None)`
+
+Fail when a string value is shorter than `n` characters. Default
+message: `"Must be at least {n} characters"`. Absent values pass.
+
+#### `validators.max_length(n, msg=None)`
+
+Fail when a string value is longer than `n` characters. Default
+message: `"Must be at most {n} characters"`. Absent values pass.
+
+#### `validators.email(msg="Enter a valid email address")`
+
+Fail when the value is not a plausible email address. This is a
+deliberately simple shape check (`local@domain.tld`), not full
+RFC 5322 validation. Absent values pass.
+
+#### `validators.number_range(min=None, max=None, msg=None)`
+
+Fail when a numeric value falls outside `[min, max]`. Either bound
+may be `None` (unbounded on that side); `min > max` raises
+`ValueError` when the validator is created. Non-numeric values
+fail. Default messages: `"Must be between {min} and {max}"`,
+`"Must be at least {min}"`, or `"Must be at most {max}"`. Absent
+values pass.
+
+```python
+age = page.number_input("Age", value=18, validate=ui.validators.number_range(0, 120))
+```
+
+---
+
+## `__version__`
+
+`zolvane.__version__` is the package version string (currently
+`0.1.0.dev0`, also printed by `zolvane --version`).
