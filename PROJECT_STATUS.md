@@ -456,10 +456,19 @@ release) requires the maintainer's explicit authorisation.
   the SSE keep-alive handler caught the builtin `TimeoutError`, but
   on Python 3.10 `asyncio.wait_for` raises `asyncio.TimeoutError`,
   a distinct class until the 3.11 unification. Fixed by catching
-  `asyncio.TimeoutError` (alias of the builtin from 3.11 on);
-  verified locally on 3.12 (full suite green, no regression) — the
-  re-run 3.10 CI job is the definitive check for that version, as
-  no 3.10 interpreter exists in the development environment.
+  `asyncio.TimeoutError` (alias of the builtin from 3.11 on). The
+  fix's CI run then hung in the 3.10 job: with the stream correctly
+  staying open, Starlette 1.7's test transport (the version
+  resolved for Python 3.10) blocks forever entering
+  `TestClient.stream` over an infinite SSE response. Reproduced
+  locally after installing CPython 3.10.22; the single affected
+  test now drives a real uvicorn server (the app was never at
+  fault — the real-server e2e tests pass on 3.10). Full suite on
+  3.10.22: 230 passed + 6 skipped in ~22 s; 3.12 unchanged. The
+  re-run CI run is the final confirmation. (Note: the fix commit's
+  first CI run, #503, never started — GitHub blocked all jobs over
+  an account billing/spending-limit issue; that is unrelated to
+  the code.)
   - **Guide wording:** "Treat session URLs like credentials" —
     session ids live in `sessionStorage`, not URLs; the text now
     gives the accurate bearer-capability statement.
