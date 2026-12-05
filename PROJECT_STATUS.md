@@ -464,11 +464,13 @@ release) requires the maintainer's explicit authorisation.
   locally after installing CPython 3.10.22; the single affected
   test now drives a real uvicorn server (the app was never at
   fault — the real-server e2e tests pass on 3.10). Full suite on
-  3.10.22: 230 passed + 6 skipped in ~22 s; 3.12 unchanged. The
-  re-run CI run is the final confirmation. (Note: the fix commit's
-  first CI run, #503, never started — GitHub blocked all jobs over
-  an account billing/spending-limit issue; that is unrelated to
-  the code.)
+  3.10.22: 230 passed + 6 skipped in ~22 s; 3.12 unchanged.
+  **Final confirmation (2026-12-05): CI on the fix commit is fully
+  green — all six jobs successful (Python 3.10 in 1 m, 3.11, 3.12,
+  3.13, Frontend, Packaging).** (Note: the fix commit's first CI
+  run, #503, never started — GitHub blocked all jobs over an
+  account billing/spending-limit issue; that was unrelated to the
+  code, and the repository has since been made public.)
   - **Guide wording:** "Treat session URLs like credentials" —
     session ids live in `sessionStorage`, not URLs; the text now
     gives the accurate bearer-capability statement.
