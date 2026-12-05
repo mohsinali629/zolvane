@@ -2,29 +2,46 @@
 
 **Python-first web UI framework — build beautiful interactive web apps in pure Python.**
 
+[![CI](https://github.com/mohsinali629/zolvane/actions/workflows/ci.yml/badge.svg)](https://github.com/mohsinali629/zolvane/actions/workflows/ci.yml)
+
 Zolvane lets you build dashboards, AI apps, analytics tools, internal tools,
 admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** Phase 5 — CLI, packaging & deployment complete. The runtime,
-> components, forms, streaming and packaging are built and verified;
-> see [Project status](PROJECT_STATUS.md).
+> **Status:** pre-alpha (`0.1.0.dev0`). Phases 1–7 are complete: runtime,
+> components, forms, streaming, packaging, hardening, and documentation.
+> The package is **not on PyPI yet** — see [Roadmap](docs/ROADMAP.md) and
+> [Project status](PROJECT_STATUS.md).
 
 ## Features
 
 - **Pure Python API** — describe your UI in Python; Zolvane renders a modern
-  React frontend for you.
-- **Fine-grained reactivity** — state changes update only what changed; no
-  full-script reruns.
-- **Beautiful by default** — a token-based design system (light & dark) so a
-  standard app looks polished with zero styling code.
-- **No Node, ever, for app authors** — the frontend is compiled at framework
-  build time and bundled into the Python wheel.
-- **Real-time by design** — WebSocket events and SSE streaming for live data
-  and AI apps.
+  React frontend for you. Frozen v1 API (ADR 0005) with additive,
+  documented extensions.
+- **Simple execution model, efficient wire** — page builders re-run on the
+  server per event; protocol-2 sessions receive small tree **patches**
+  instead of whole trees (measured: a one-text-change patch is 0.35% of
+  the full tree on a 322-node page).
+- **A real component library** — layout (row/column/card/grid/sidebar/tabs),
+  inputs (text, number, select, checkbox, slider, textarea, file upload),
+  data display (table, sortable/paginated dataframe, metrics, built-in
+  bar/line charts), forms with server-side validation, modals, toasts.
+- **Streaming built in** — generator handlers stream token-by-token output
+  over SSE into the page; the buffer is server-side session state and
+  survives reconnects. Made for AI-style apps.
+- **Beautiful by default** — a token-based design system with complete
+  light & dark themes and a computed WCAG contrast check (≥ 4.5:1 for
+  text tokens in both themes). No Tailwind classes, ever, from Python.
+- **No Node, ever, for app authors** — the frontend is compiled at
+  framework build time and bundled into the Python wheel.
 - **Session isolation by construction** — per-session state is never stored
-  in process-global mutable containers.
+  in process-global mutable containers; covered by an automated
+  isolation test.
+- **Hardened defaults** — server-enforced resource caps (sessions,
+  upload bytes, stream size/concurrency), security headers with a strict
+  Content-Security-Policy, a WebSocket origin check, and a written
+  [threat model](docs/THREAT_MODEL.md).
 
 ## Quickstart
 
@@ -57,6 +74,17 @@ def counter(page: ui.Page):
     page.button("Increment", on_click=increment)
 ```
 
+More: the [user guide](docs/GUIDE.md) walks through every concept,
+and the [tutorials](docs/TUTORIALS.md) build a dashboard and a
+streaming chat app step by step.
+
+## Examples
+
+Ten runnable apps live in [examples/](examples/README.md): a counter
+and greeting, a component gallery, an **analytics dashboard**, a
+**streaming AI-chat demo**, an **admin panel**, a **quiz app**, plus
+form, streaming and upload demos.
+
 ## Deploying
 
 One process, one worker — sessions live in process memory. Run
@@ -64,6 +92,30 @@ One process, one worker — sessions live in process memory. Run
 (nginx config, systemd unit and a Docker example included) — see
 [Deploying Zolvane](docs/DEPLOYMENT.md) for the full guide, including
 the single-worker limitation and the health check (`GET /health`).
+
+## Limitations, honestly
+
+- **Single worker only.** Sessions are in-process memory: no
+  multi-worker serving, and sessions are lost on restart.
+- **Sessions are bearer capabilities** — a session id is the
+  credential; there is no built-in user authentication. Put your own
+  auth and rate limiting in front of public deployments
+  ([threat model](docs/THREAT_MODEL.md)).
+- **No stream-buffer reset API** — stream buffers accumulate per key
+  for the session's life; apps that need a fresh region per exchange
+  use a fresh stream key per exchange (the chat example does exactly
+  this).
+- **No radio-group component** — `select` is the single-choice
+  input.
+- **Not yet browser-tested end to end.** The test matrix covers the
+  protocol, the renderer (jsdom) and real-server HTTP/WebSocket/SSE
+  flows, but no browser/Playwright exists in the development
+  environment, so a real-browser E2E run remains open — it is not
+  claimed anywhere.
+- **The Docker example is unverified** (no Docker in the development
+  environment); build and run it before relying on it.
+- **Not on PyPI yet**, and the name has not had legal/trademark
+  clearance.
 
 ## Development setup
 
@@ -92,8 +144,15 @@ npm test           # Vitest
 
 ## Documentation
 
+- [Documentation index](docs/README.md)
+- [User guide](docs/GUIDE.md)
+- [Tutorials](docs/TUTORIALS.md)
+- [API reference](docs/API.md)
+- [Example gallery](examples/README.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Deploying](docs/DEPLOYMENT.md)
+- [Performance (measured)](docs/PERFORMANCE.md)
+- [Threat model](docs/THREAT_MODEL.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Architecture decisions](docs/DECISIONS/)
 - [Project status](PROJECT_STATUS.md)
