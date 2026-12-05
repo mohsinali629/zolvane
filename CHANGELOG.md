@@ -119,6 +119,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SSE keep-alive broken on Python 3.10** (found by the first full
+  CI run, 2026-12-05): the events endpoint caught the builtin
+  `TimeoutError` around `asyncio.wait_for`, but on Python 3.10
+  `wait_for` raises `asyncio.TimeoutError` — a distinct class until
+  the two were unified in 3.11 — so the keep-alive was never sent and
+  the stream died with a timeout error. The handler now catches
+  `asyncio.TimeoutError` (an alias of the builtin from 3.11 on, so
+  the fix is correct on every supported version). CI on 3.11–3.13,
+  the frontend job and the packaging job were green; the 3.10 job is
+  the regression guard for this class of bug.
 - **Phase 7 independent-review fixes** (docs and examples only; no
   framework code changed):
   - **ai_chat keyword matching is whole-word:** the canned replies
