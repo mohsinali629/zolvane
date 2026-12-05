@@ -1,16 +1,25 @@
 # Zolvane examples
 
-Two runnable Phase 2 examples, the Phase 3 component gallery, and the
-Phase 4 interactivity examples:
+Every example is a complete, runnable app. They are also
+smoke-tested: the suite loads each file and builds its initial tree,
+so an example that breaks fails CI (see ADR 0010).
 
-| File | What it shows |
-| ---- | ------------- |
-| `counter.py` | Per-session state + button events: every browser session gets its own counter. |
-| `greeting.py` | Text input + button: type a name, commit it (Enter or click elsewhere), click "Say hello". |
-| `gallery.py` | Every Phase 3 component on one page: containers (row/column/card/grid), all inputs, table/metric/badges/image, progress driven by the slider, toast buttons, a modal, and the light/dark theme toggle. |
-| `streaming.py` | A generator button handler streaming a fake "AI" answer word by word into a `stream_output` region over SSE. |
-| `form.py` | A validated form (`page.form` + `validate=` + `ui.validators`): errors round-trip under the fields; the submit handler runs only when everything passes. |
-| `upload.py` | File upload: pick a small .txt file and see its name, size and first characters (stored in session memory only). |
+| File | What it shows | Concepts |
+| ---- | ------------- | -------- |
+| `counter.py` | The starter app: every browser session gets its own counter. | `page.state`, button events, per-session isolation |
+| `greeting.py` | Type a name, commit it, click for a greeting. | `text_input` return-value model, commit on blur/Enter |
+| `gallery.py` | Every component on one interactive page. | Containers, all inputs, table/metric/badges/image, progress, toasts, modal, themes |
+| `dashboard.py` | An analytics dashboard whose sidebar filters drive every widget. | `sidebar`, `select`/`slider` filters, `metric` with computed delta, `dataframe`, bar/line `chart`s |
+| `ai_chat.py` | A chat UI with a streaming reply from a fake local "assistant". | Generator handlers, `stream_into`, `stream_output`, per-exchange stream keys, transcript in `page.state` |
+| `admin.py` | An admin panel: users table, status editing, delete-behind-a-modal, settings form. | `tab_group`/`tab`, `dataframe`, `form` + validators, `modal` confirm, `toast` |
+| `education.py` | A quiz with progress and scoring. | `select` as single-choice (no radio component yet), `checkbox`, `progress`, `badge`, feedback rendering |
+| `form.py` | A validated signup form. | `page.form`, `submit_button`, `validate=`, `ui.validators` |
+| `streaming.py` | A generator handler streaming a fake answer word by word. | Generator handlers, SSE, `stream_output` buffer surviving reconnects |
+| `upload.py` | Pick a small .txt file; see its name, size and first characters. | `file_upload`, `UploadedFile`, session-memory-only storage |
+
+New to Zolvane? Work through [the tutorials](../docs/TUTORIALS.md)
+first — they build a dashboard and a chat app step by step — and
+keep [the API reference](../docs/API.md) open.
 
 ## Run an example
 
@@ -34,7 +43,7 @@ cd ..
 Then serve an example:
 
 ```bash
-zolvane run examples/counter.py            # or examples/greeting.py
+zolvane run examples/counter.py            # or any other file above
 ```
 
 Open <http://127.0.0.1:8000> in your browser. Useful flags:
@@ -45,4 +54,5 @@ JSON/WebSocket API, but `/` serves a placeholder page explaining how to
 build the frontend instead of the styled UI.
 
 Open the same URL in a second browser (or a private window) to see session
-isolation: each session's counter and greeting are independent.
+isolation: each session's counter, dashboard filters and quiz answers are
+independent.
