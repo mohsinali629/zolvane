@@ -156,7 +156,7 @@ E2E** — no browser/Playwright exists in the development environment,
 so the matrix is complete except that row, exactly as in Phases 2–5.
 The Docker example likewise remains unverified (no Docker).
 
-## Phase 7 — Documentation & examples
+## Phase 7 — Documentation & examples ✅ (implemented 2026-12-05)
 
 User guide, API reference, tutorials, example gallery (dashboard, AI chat,
 analytics, admin, education).
@@ -164,6 +164,23 @@ analytics, admin, education).
 **Acceptance criteria:** every public API documented with a runnable
 example; docs build cleanly; a new user can go from install to a deployed
 app using only the docs.
+
+**Status note (2026-12-05):** implemented and verified —
+`docs/GUIDE.md` (concepts with runnable code), `docs/API.md` (every
+public name: `App` incl. the Phase 6 caps, all `Page` methods,
+`UploadedFile`, `zolvane.validators`), `docs/TUTORIALS.md` (a
+dashboard and a streaming chat app, built step by step — every step
+a complete runnable app), `docs/README.md` (index), and four new
+examples (`dashboard.py`, `ai_chat.py`, `admin.py`, `education.py`)
+alongside the six existing ones. "Docs build cleanly" is enforced
+mechanically (ADR 0010): the API reference's completeness is
+introspected from the package, every Python block in the guide and
+tutorials compiles (and executes when it builds an app), and every
+example is smoke-tested. The install → app → deploy path is covered
+by GUIDE.md + DEPLOYMENT.md using only the docs. No framework code
+changed; the frozen v1 API is untouched. Two gaps the examples had
+to work around are recorded in PROJECT_STATUS (no stream-buffer
+reset API; no radio-group component).
 
 ## Phase 8 — Beta release
 
