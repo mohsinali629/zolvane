@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 7 documentation & example gallery** (docs accuracy
+  approach recorded in ADR 0010):
+  - **User guide** (`docs/GUIDE.md`): installation, quickstart, and
+    every core concept — the re-render execution model and patch
+    protocol in plain terms, per-session state, the input
+    return-value model and commit semantics, handlers, the
+    positional-identity caveat and `key=`, theming, forms &
+    validation, uploads, streaming, deployment pointers, and the
+    honest limits.
+  - **API reference** (`docs/API.md`): every public name — the
+    `App` constructor (incl. the Phase 6 caps), every `Page`
+    method with signature/parameters/returns, `UploadedFile`, and
+    `zolvane.validators`.
+  - **Tutorials** (`docs/TUTORIALS.md`): an interactive dashboard
+    built step by step (metrics → dataframe → charts → sidebar
+    filters) and a streaming chat app (generator streaming → prompt
+    input → transcript). Every step is a complete runnable app.
+  - **Four new examples**: `examples/dashboard.py` (analytics
+    dashboard with sidebar filters, metric deltas, dataframe,
+    charts), `examples/ai_chat.py` (chat UI, canned streaming
+    replies, per-exchange stream keys), `examples/admin.py` (tabs,
+    users dataframe, modal-confirmed delete, validated settings
+    form), `examples/education.py` (quiz with progress and
+    scoring). `examples/README.md` is now a gallery index.
+  - **Documentation tests** (ADR 0010): API completeness is
+    introspected from the package and checked against `API.md`;
+    every Python block in the guide/tutorials compiles, and blocks
+    that build an app are executed; every example is smoke-tested
+    (loads + builds its initial tree).
+  - **README** rewritten to Phases 2–7 reality, with an honest
+    limitations section; `docs/README.md` indexes all the docs.
+
 - **Phase 6 quality, security, accessibility, performance**
   (recorded in ADR 0009; threat model in `docs/THREAT_MODEL.md`):
   - **Resource caps on `App(...)`** (keyword-only, server-enforced):
@@ -86,6 +118,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ZOLVANE_PACKAGING_TESTS=1` (slow — real builds).
 
 ### Fixed
+
+- **Phase 7 independent-review fixes** (docs and examples only; no
+  framework code changed):
+  - **ai_chat keyword matching is whole-word:** the canned replies
+    matched keywords as substrings, so "Which planet…?", "What do
+    they think…?" and "…architecture" all wrongly returned the
+    greeting. The prompt is now tokenised and keywords match whole
+    words in every branch, with a regression test covering the probe
+    sentences and real greetings.
+  - **Empty chat sends toast instead of streaming:** in
+    `examples/ai_chat.py` and Tutorial 2 (Steps 2–3), clicking Send
+    with an empty prompt streamed the "Type a message…" warning into
+    the reply buffer, where the next real answer appended after it.
+    The Send handler is now chosen at render time — an empty prompt
+    registers a plain handler that shows the warning as a toast, so
+    no stream key is consumed.
+  - **Docs guarantee prose matches the tests:** the GUIDE and
+    TUTORIALS headers and ADR 0010 no longer overclaim what the
+    documentation tests enforce — API completeness is checked by
+    name presence, App-building blocks are executed at module level
+    only (builders/handlers are not invoked), and the rest is
+    compile-only. The checks are described, accurately, as
+    deliberately structural, not semantic.
+  - **API reference:** the `page.table` entry now states the header
+    comes from the first row's keys (keys appearing only in later
+    rows are dropped; missing keys render as empty cells).
+  - **Guide wording:** the session-state section no longer says
+    "treat session URLs like credentials" — session ids live in
+    `sessionStorage`, not URLs; the text now gives the accurate
+    bearer-capability statement.
+  - **README limitations** now include the two gaps the guide
+    already disclosed: no stream-buffer reset API, and no
+    radio-group component.
+  - **PROJECT_STATUS** quotes the sdist size approximately
+    (the gzip layer drifts a few bytes between builds).
 
 - **Phase 6 independent-review fixes** (no frozen v1 behaviour changed):
   - **Malformed WebSocket `Origin` no longer crashes the handshake:**
