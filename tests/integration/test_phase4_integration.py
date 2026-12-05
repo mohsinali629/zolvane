@@ -4,9 +4,13 @@ file-upload endpoints, and the SSE endpoint's 404 behaviour.
 """
 
 import copy
+import threading
+import time
 from typing import Any
 
+import httpx
 import pytest
+import uvicorn
 from starlette.testclient import TestClient
 
 import zolvane as ui
@@ -390,11 +394,32 @@ def test_sse_unknown_session_is_404_before_streaming() -> None:
 
 
 def test_sse_known_session_opens_an_event_stream() -> None:
-    client = TestClient(create_app(make_counter_app()))
-    payload = create_session(client)
-    with client.stream("GET", f"/api/sessions/{payload['session_id']}/events") as response:
-        assert response.status_code == 200
-        assert response.headers["content-type"].startswith("text/event-stream")
+    # This test drives a real server instead of TestClient.stream:
+    # on Python 3.10 the resolved Starlette version (1.7.x — newer
+    # Starlette requires a newer Python) has a test transport that
+    # blocks forever when entering a stream over an infinite SSE
+    # response. The application itself serves SSE correctly on 3.10
+    # (the real-server e2e tests prove the endpoint on every
+    # version); only the test harness hangs, so the harness is what
+    # changes here.
+    config = uvicorn.Config(
+        create_app(make_counter_app()), host="127.0.0.1", port=0, log_level="error"
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10) as http:
+            payload = http.post("/api/sessions", json={"path": "/"}).json()
+            with http.stream("GET", f"/api/sessions/{payload['session_id']}/events") as response:
+                assert response.status_code == 200
+                assert response.headers["content-type"].startswith("text/event-stream")
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
 
 
 if __name__ == "__main__":
