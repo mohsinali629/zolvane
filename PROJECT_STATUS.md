@@ -1,28 +1,26 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-05 (Phase 6, incl. independent-review fixes)_
+_Last updated: 2026-12-05 (Phase 7)_
 
 ## Current phase
 
-**Phase 6 — Quality, security, accessibility, performance: built and
-verified locally** (2026-12-04). The accumulated hardening list is
-closed (ADR 0009; threat model in `docs/THREAT_MODEL.md`): four
-`App(...)` resource caps (live sessions → 503, per-session upload
-quota → 413, stream buffer cap, per-session stream concurrency cap),
-security headers with a Content-Security-Policy the app verifiably
-works under, a WebSocket Origin/Host check, SSE keep-alives no longer
-counting as session activity, the full modal focus trap and the other
-accessibility fixes, a computed WCAG contrast check, and a real
-benchmark with measured numbers (`docs/PERFORMANCE.md`). All
-Phase 1–5 tests keep passing. The Phase 6 independent review
-(APPROVE WITH FIXES, no blocker) is closed out — all fixes applied
-and re-verified on 2026-12-05. Remaining open items, unchanged and
-stated plainly: a real-browser end-to-end run is **still not possible**
-(no browser in the development environment); the Dockerfile is
-**still unverified** (no Docker); and pushing Phase 6 to GitHub is a
-separate step pending the maintainer's go-ahead. Phase 7 (docs &
-examples) is next; Phase 8 (beta release) requires the maintainer's
-explicit authorisation.
+**Phase 7 — Documentation & examples: built and verified locally**
+(2026-12-05). The user guide (`docs/GUIDE.md`), the complete API
+reference (`docs/API.md`), two step-by-step tutorials
+(`docs/TUTORIALS.md`), a docs index (`docs/README.md`) and four new
+examples (`dashboard.py`, `ai_chat.py`, `admin.py`, `education.py`)
+are written, and the README/example gallery reflect Phases 2–7
+reality. Documentation accuracy is enforced by tests (ADR 0010):
+API completeness is introspected from the package, every Python
+block in the guide/tutorials compiles (and executes when it builds
+an app), and every example is smoke-tested. No framework code
+changed — the frozen v1 API is untouched, and all Phase 1–6 tests
+keep passing. Remaining open items, unchanged and stated plainly: a
+real-browser end-to-end run is **still not possible** (no browser in
+the development environment); the Dockerfile is **still
+unverified** (no Docker); and pushing Phase 7 to GitHub is a
+separate step pending the maintainer's go-ahead. Phase 8 (beta
+release) requires the maintainer's explicit authorisation.
 
 ## Completed milestones
 
@@ -36,13 +34,12 @@ explicit authorisation.
 - **Repository inspection (Mode B §B.1)** — target repo
   `mohsinali629/zolvane` initially contained only a `README.md`
   ("# zolvane") and one initial commit on `main`. It now contains the
-  **pushed Phases 1–5** (Phase 5 pushed 2026-12-04, 86 files, head
-  `08dc253`; the two connector-blocked files
+  **pushed Phases 1–6** (Phase 6 pushed 2026-12-05, 96 files, head
+  `1e3fc89`; the two connector-blocked files
   `.github/workflows/ci.yml` and `frontend/package-lock.json`
   were uploaded manually by the maintainer on 2026-12-02 and verified
-  byte-for-byte — CI is now live). Phase 6 is built and verified
-  locally (including its independent-review fixes) and is not yet
-  pushed.
+  byte-for-byte — CI is now live). Phase 7 is built and verified
+  locally and is not yet pushed.
 - **Phase 1 foundation files** — governance docs, `pyproject.toml`
   (hatchling, `src/` layout), CLI stub, React/TS/Vite frontend scaffold with
   design tokens, smoke tests, CI workflow, architecture docs, ADRs 0001–0004.
@@ -366,6 +363,101 @@ explicit authorisation.
     in light, 5.45–7.87 in dark).
   - **`theme-init.js` comment** now references `src/theme.tsx`
     (was `src/theme.ts`).
+- **Phase 7 documentation & examples (ADR 0010)** — docs and
+  examples only; no framework code changed, frozen v1 untouched:
+  - **User guide** (`docs/GUIDE.md`): installation (wheel/source,
+    Python ≥ 3.10, no Node to run apps), the counter quickstart,
+    and the core concepts — apps/pages, the re-render execution
+    model and the patch protocol in plain terms, per-session
+    state, the input return-value model with the commit-semantics
+    table, handler kinds, positional identity and the `key=`
+    remedy, layout/components, styling hooks and theming, forms &
+    validation, uploads (with the hint-level `accept=` and
+    untrusted-name warnings), streaming (with its current limits),
+    feedback, running/deploying, and the honest limits section.
+  - **API reference** (`docs/API.md`): every public name — the
+    `App` constructor with all six parameters (incl. the Phase 6
+    caps), `app.page`/`builder_for`/`render`/`paths`, `page.state`,
+    all 33 public `Page` methods with signatures, parameters and
+    returns, `UploadedFile`, `zolvane.validators` (all five
+    factories + the `Validator` alias), and `__version__`.
+  - **Tutorials** (`docs/TUTORIALS.md`): (1) an interactive
+    dashboard in four steps (metrics → dataframe → charts →
+    sidebar filters); (2) a streaming chat app in three steps
+    (fixed stream → prompt input → transcript). Every step is a
+    complete runnable app.
+  - **Example gallery:** four new examples — `dashboard.py`
+    (sidebar filters driving metrics with a computed delta, a
+    dataframe and both chart kinds), `ai_chat.py` (chat UI;
+    keyword-matched canned replies streamed word by word; a fresh
+    stream key per exchange — see the limitations note below),
+    `admin.py` (tab group: users dataframe with status editing and
+    a modal-confirmed delete; a validated settings form),
+    `education.py` (four-question quiz: progress bar, scoring,
+    per-question feedback). `examples/README.md` is a gallery index
+    (one line + concepts + run instructions per example). The six
+    existing examples are unchanged and still pass.
+  - **Docs accuracy tests (ADR 0010):** `tests/unit/test_docs.py`
+    introspects the public surface and fails if any name is
+    missing from `API.md`; extracts every `python` block from
+    GUIDE.md/TUTORIALS.md, compiles all of them, and executes the
+    ones that construct an `App` (asserting an `App` results);
+    `tests/integration/test_examples.py` loads every
+    `examples/*.py` through the CLI loader and asserts a non-empty
+    initial tree over the real session endpoint.
+  - **README** rewritten: features reflect Phases 2–7 (incl. the
+    corrected reactivity wording — builders re-render server-side;
+    protocol 2 patches are the wire optimisation), quickstart
+    matches the guide, links to all docs, and an honest limitations
+    section (single worker, bearer sessions, browser E2E not run,
+    Docker unverified, not on PyPI). The only badge is the CI
+    badge (CI exists); no PyPI badge — not published.
+  - **Docs index** (`docs/README.md`) linking GUIDE/API/
+    TUTORIALS/ARCHITECTURE/DEPLOYMENT/PERFORMANCE/THREAT_MODEL/
+    DECISIONS/ROADMAP and this status file.
+- **Independent review (Phase 7)** — APPROVE WITH FIXES, no blocker;
+  the API reference was verified error-free. All fixes applied and
+  re-verified on 2026-12-05:
+  - **ai_chat keyword matching is whole-word:** `canned_reply`
+    matched keywords as substrings, so "Which planet…?", "What do
+    they think…?" and "…architecture" all wrongly returned the
+    greeting. The prompt is now tokenised and every branch (greeting,
+    streaming, pricing) matches whole words. Regression tests in
+    `tests/integration/test_examples.py` cover the three probe
+    sentences, real greetings, and the other branches; a live
+    re-check against real uvicorn confirmed the planet question
+    streams the echo reply (not the greeting) and "hello" still
+    streams the greeting.
+  - **Empty chat sends toast instead of streaming:** in
+    `examples/ai_chat.py` and Tutorial 2 (Steps 2–3), an empty send
+    streamed the "Type a message…" warning into the reply buffer and
+    the next real answer appended after it. The Send handler is now
+    chosen at render time — an empty prompt registers a plain
+    handler that shows the warning as a toast; no stream key is
+    consumed. Covered by an integration test (toast effect, empty
+    stream region) and the live re-check (zero stream events on the
+    empty send; the following real answer starts clean).
+  - **Guarantee prose aligned with the tests:** the GUIDE and
+    TUTORIALS headers and ADR 0010 described the docs tests as
+    executing the complete apps / making snippets "copy-paste
+    runnable by construction". The tests in fact check API
+    completeness by name presence, execute App-building blocks at
+    module level only (builders/handlers are not invoked), and
+    compile the rest; the prose now says exactly that, matching ADR
+    0010's "deliberately structural, not semantic".
+  - **API.md `page.table` clause corrected:** the header comes from
+    the first row's keys — keys appearing only in later rows are
+    dropped, missing keys render as empty cells.
+  - **Guide wording:** "Treat session URLs like credentials" —
+    session ids live in `sessionStorage`, not URLs; the text now
+    gives the accurate bearer-capability statement.
+  - **README limitations** gained the two gaps the guide already
+    disclosed: no stream-buffer reset API, and no radio-group
+    component.
+  - **Sdist size quoted approximately** (the gzip layer drifts a
+    few bytes between builds, so the test-status table quotes it as
+    ≈256.4 kB after this fix round; the wheel figure there is
+    exact).
 
 ## Test status
 
@@ -373,7 +465,7 @@ Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **212 passed, 6 skipped** (194 through Phase 5 + 18 Phase 6 tests, incl. the malformed-Origin review-fix test; the 6 skipped are the gated packaging tests, run separately) |
+| Python tests | `pytest` | ✅ **230 passed, 6 skipped** (212 through Phase 6 + 18 Phase 7 docs/examples tests, incl. the 2 Phase 7 review-fix tests; the 6 skipped are the gated packaging tests, run separately) |
 | Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
@@ -383,7 +475,7 @@ Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 | Frontend tests | `npx vitest run` | ✅ **44 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 131,256 B + sdist 221,317 B (99 files); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
+| Wheel build | `python -m build` | ✅ wheel 132,616 B + sdist ≈256.4 kB (110 files; both grew with the Phase 7 docs/examples and the review-fix edits — the README is the wheel's long description; the sdist byte count drifts a few bytes between builds in the gzip layer, so it is quoted approximately — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
@@ -398,6 +490,11 @@ Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 | Live check (c) | `zolvane run examples/upload.py` + httpx multipart POST | ✅ 200 with metadata; the tree shows `notes.txt — 20 bytes (text/plain)` and the server-side preview `First characters: 'hello zolvane upload'` — i.e. the Python-side `UploadedFile` bytes match what was sent |
 | Live check (d) | `zolvane run examples/counter.py`, protocol 2 vs 1 | ✅ protocol-2 click reply is `{"type": "patch"}` with a single `update_props` op (`Count: 1`); protocol-1 (default) click reply is still a full `tree` |
 | Live check (e) | review-fix e2e: a generator yielding 2 chunks then raising, driven over real SSE + WebSocket | ✅ both `stream` events arrived, then one `error` event (`{"key", "message"}`, generic — no exception text anywhere in the payloads), then `refresh`; a subsequent click dispatched normally (`Count: 1`) — the session survived the failed stream |
+| Live check (f) | Phase 7: `zolvane run examples/dashboard.py` + real WebSocket | ✅ session creation 200 with sidebar/metric/chart/dataframe in the tree; changing the region filter to North re-rendered with the dataframe's `total` = 6, every row's Region = North, and the "Showing 6 of 24 monthly rows." summary |
+| Live check (g) | Phase 7: `zolvane run examples/ai_chat.py` + SSE + real WebSocket | ✅ session creation 200; committing the prompt "hello" and clicking Send produced 20 ordered `stream` events for key `reply-0`, then `refresh`; the final tree's transcript contains `You: hello` and the full canned `Assistant: Hello! …` reply |
+| Live check (h) | Phase 7: `zolvane run examples/admin.py` + real WebSocket | ✅ session creation 200 with the Users tab active (dataframe present, settings form sink-built only); clicking the Settings tab rendered the `form`, `submit_button` and `number_input` nodes |
+| Live check (i) | Phase 7: `zolvane run examples/education.py` + real WebSocket | ✅ session creation 200 ("Answered 0 of 4 questions."); answering all four questions correctly and clicking Check answers produced the badge `Score: 4 / 4` and "Answered 4 of 4 questions." |
+| Live check (j) | Phase 7 review fixes: `zolvane run examples/ai_chat.py` + SSE + real WebSocket | ✅ "Which planet is known as the Red Planet?" streamed the echo reply, NOT the greeting (whole-word matching); "hello" still streamed the greeting; an empty send delivered exactly one toast effect with zero stream events, and the following real answer started clean (no stale warning in the buffer); no tracebacks in the server log |
 
 Phase 3 test inventory: unit — container nesting/tree shape, heading
 levels, display elements, table normalisation, image `alt` required,
@@ -482,6 +579,25 @@ topmost-only Escape, toast roles, metric delta classes, `styleFor`
 custom properties, DraftInput Enter+blur single-fire, and the theme
 boot script (stored/system/light resolution).
 
+Phase 7 test inventory: unit (`tests/unit/test_docs.py`, 6 tests) —
+API completeness by introspection (`zolvane.__all__`, all public
+`Page` methods + `page.state`, `App` methods + all constructor
+parameters, `UploadedFile` methods/attributes, all public
+`zolvane.validators` functions + `Validator`) against
+`docs/API.md`; every `python` block in `docs/GUIDE.md` and
+`docs/TUTORIALS.md` compiles, and blocks constructing an `App`
+execute and yield an `App` instance. Integration
+(`tests/integration/test_examples.py`, 10 tests) — every
+`examples/*.py` (counter, greeting, gallery, form, streaming,
+upload, dashboard, ai_chat, admin, education) loads via the CLI
+loader and builds a non-empty initial tree over the real session
+endpoint. The four new examples were additionally driven live
+against real uvicorn servers (see the live-check rows in the table
+above). Phase 7 review fixes added two more integration tests in
+the same file (12 total): ai_chat's whole-word keyword matching
+(the reviewer's probe sentences) and the empty-send toast (toast
+effect delivered, stream region left empty).
+
 **Browser E2E: still NOT run.** No browser or Playwright is installed in
 the development environment. "Both themes" and "mobile + desktop
 layouts" are therefore verified at the level of token-parity styling
@@ -562,6 +678,13 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   of the submit `values` (uploads travel via the upload endpoint).
 - Built-in charts are intentionally minimal (bar/line, no axes
   labels, legends or tooltips); richer charting is a later phase.
+- **No radio-group component:** single-choice input today is
+  `select` (the Phase 7 education example uses it as the
+  single-choice control, with a placeholder option counting as
+  unanswered). A radio group would be an additive later-phase
+  component. Relatedly, the Phase 7 chat example works around the
+  missing stream-buffer reset (above) by streaming each exchange
+  into a fresh stream key.
 - The public API is **frozen as v1** (ADR 0005) with the additive
   Phase 3 extensions recorded in ADR 0006; changes to frozen
   signatures/semantics need a new ADR.
@@ -569,11 +692,11 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Push Phase 6 to `mohsinali629/zolvane` (separate step, maintainer's
+1. Push Phase 7 to `mohsinali629/zolvane` (separate step, maintainer's
    go-ahead; the maintainer may also need to update
    `.github/workflows/ci.yml` manually again — the connector cannot
    push workflow files, and Phase 6 added the contrast + benchmark
-   smoke steps to it).
+   smoke steps to it; Phase 7 did not change the workflow).
 2. Browser E2E test once a browser/Playwright is available (also closes
    the visual both-themes / responsive-layout verification honestly,
    and would let the CSP be verified by a real browser executing the
@@ -581,9 +704,7 @@ checks use `trust_env=False` / `proxy=None` for their clients.
    level plus policy analysis).
 3. Verify the Dockerfile: build the image and run the counter example
    in it on a machine with Docker, then add the CI Docker job.
-4. Phase 7: documentation & examples (tutorial, cookbook, API
-   reference, more examples, docs site decision).
-5. Phase 8: beta release — **only with the maintainer's explicit
+4. Phase 8: beta release — **only with the maintainer's explicit
    authorisation** (TestPyPI/PyPI), after the name's legal clearance
    checks.
 
