@@ -1,0 +1,477 @@
+# Zolvane User Guide
+
+_Last updated: 2026-12-05 (Phase 7). Every Python code block in this
+guide is real code against the current API — the documentation tests
+compile all of them and execute, at module level, the blocks that
+construct an app. The checks are deliberately structural, not
+semantic (ADR 0010): they prove the snippets compile, run at module
+level, and that the API reference covers the public surface by name —
+not that builders or handlers behave as the prose describes. The
+examples' render tests cover the bundled apps end to end._
+
+Zolvane is a Python-first web UI framework. You describe your app's
+interface in Python; Zolvane serves a pre-built React frontend and
+keeps it in sync with your Python code over a WebSocket. You never
+write JavaScript, and you never need Node.js to run an app — the
+frontend is compiled once, at framework build time, and ships inside
+the Python wheel.
+
+This guide covers installation, a quickstart, and the core concepts.
+For the exhaustive reference see [API.md](API.md); for step-by-step
+builds see [TUTORIALS.md](TUTORIALS.md); for production see
+[DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Installation
+
+Zolvane requires **Python 3.10 or newer**. It is not on PyPI yet
+(Phase 8, pending the maintainer's authorisation), so install it from
+a locally built wheel or from a source checkout.
+
+From a wheel built from this repository:
+
+```bash
+python -m build                 # produces dist/*.whl and dist/*.tar.gz
+pip install dist/zolvane-*.whl
+```
+
+(The wheel build itself needs Node.js ≥ 20 on the *build* machine —
+it compiles the frontend and bundles it into the wheel. The machine
+that *runs* the app never needs Node.)
+
+From a source checkout (for framework development, or to run the
+bundled examples with the styled UI):
+
+```bash
+pip install -e ".[dev]"
+cd frontend && npm install && npm run build && cd ..
+```
+
+With an editable install and no frontend build, the server still runs
+and answers the API, but `/` serves a placeholder page explaining how
+to build the frontend. An installed wheel always serves the real UI.
+
+## Quickstart
+
+Save this as `app.py`:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Counter")
+
+
+@app.page("/")
+def counter(page: ui.Page) -> None:
+    count = page.state.get("count", 0)
+    page.heading("Counter")
+    page.text(f"Count: {count}")
+
+    def increment() -> None:
+        page.state["count"] = page.state.get("count", 0) + 1
+
+    page.button("Increment", on_click=increment)
+```
+
+Run it:
+
+```bash
+zolvane run app.py
+```
+
+Open <http://127.0.0.1:8000>. Click the button: the count goes up.
+Open the same URL in a second browser (or a private window): that
+visitor gets a *separate* counter, starting at 0. State is per
+session, by construction.
+
+That is the whole shape of a Zolvane app: an `App`, page builder
+functions registered with `@app.page(path)`, and elements added by
+calling methods on the `page` object.
+
+## Core concepts
+
+### Apps and pages
+
+An `App` is a title, an initial theme, resource limits, and a set of
+pages. A page is a Python function — the *builder* — that receives a
+fresh `Page` object for each render and describes the UI by calling
+methods on it:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Two pages")
+
+
+@app.page("/")
+def home(page: ui.Page) -> None:
+    page.heading("Home")
+    page.text("Welcome.")
+
+
+@app.page("/about")
+def about(page: ui.Page) -> None:
+    page.heading("About")
+    page.text("A second route, served by the same app.")
+```
+
+Registering the same path twice raises `ValueError` — a wiring
+mistake should surface at import time, not silently overwrite a page.
+
+### The execution model: builders, handlers, re-rendering
+
+Zolvane's model is deliberately simple:
+
+1. When a browser session starts, the server runs the page's builder
+   once. The builder produces a JSON **UI tree** (the elements you
+   added, in order) plus a registry of the event handlers you
+   attached to them.
+2. When the user interacts — clicks a button, commits an input — the
+   browser sends an **event** over the WebSocket.
+3. The server runs the registered **handler** for that element. The
+   handler typically mutates `page.state`.
+4. The server **re-runs the builder** and sends the result back. The
+   browser displays the new tree.
+
+So you never manipulate the UI directly: you change state (or input
+values), and the next render reflects it. The builder always produces
+a complete tree. On the wire, sessions that opt in to *protocol 2*
+(see below) may receive a small **patch** instead of the whole tree;
+the builder model is identical either way — patching is a transport
+optimisation, not a different way of writing apps.
+
+Two consequences worth internalising:
+
+- **Builders must be cheap and side-effect-light.** They run on every
+  event. Load data in handlers or cache it; don't re-read a database
+  on every render unless you mean to.
+- **Handlers are looked up in the registry built by the most recent
+  render.** A handler closure sees the values the builder computed on
+  that render. The safe idiom is to read and write `page.state`
+  *inside* the handler body (as the quickstart does), so the handler
+  always works on the session's current values.
+
+### Per-session state
+
+`page.state` is a plain `dict` owned by the browser session:
+
+```python
+def profile(page: ui.Page) -> None:
+    visits = page.state.get("visits", 0) + 1
+    page.state["visits"] = visits
+    page.text(f"This session has rendered {visits} times.")
+```
+
+- State is **never shared** between sessions: there is no API path by
+  which one session's dict is visible to another.
+- State lives **in the server process's memory**. Sessions expire
+  after **30 minutes idle** and are gone when the process restarts.
+  Persist anything that must survive in your own database or files.
+- A session id is a **bearer capability**: whoever holds it owns the
+  session. The id never appears in the URL — the frontend keeps it
+  in the browser's `sessionStorage` — but treat it like a credential
+  all the same: anyone who obtains it can take over the session.
+  See [THREAT_MODEL.md](THREAT_MODEL.md).
+
+### Inputs and the return-value model
+
+Every input method **returns the input's current value** — the value
+most recently committed by this session's browser, or the default you
+passed before the first change:
+
+```python
+def greeting(page: ui.Page) -> None:
+    name = page.text_input("Your name", value="")
+    page.text(f"Hello, {name or 'stranger'}!")
+```
+
+There is no separate "read the widget" step: the return value *is*
+the model. Inputs differ in **when they commit** — when a change
+event fires:
+
+| Input | Commits |
+| ----- | ------- |
+| `text_input`, `number_input` | On blur or Enter — never per keystroke |
+| `textarea` | On blur (Enter inserts a newline) |
+| `select`, `checkbox`, `slider` | Immediately when the value changes |
+
+Wire values are strings; the server coerces and validates them
+against the element's recorded spec before storing (numbers parse to
+`int`/`float`, select values must be among the options, slider values
+clamp into range). An invalid value is rejected and the stored value
+is left unchanged.
+
+An input may also take an `on_change` handler. On a change event the
+order is: store the new value → re-render → run `on_change` (its
+closure reads the *fresh* value from the input's return value) →
+re-render → reply.
+
+### Handlers
+
+Handlers are **zero-argument callables** attached to elements:
+`on_click=` for buttons, `on_change=` for inputs, `on_submit=` for
+forms. Three kinds are supported:
+
+- **Sync functions** — the common case; they run in the event loop,
+  so keep them fast.
+- **Coroutine functions** (`async def`) — awaited by the dispatcher;
+  use them for `await`-based I/O.
+- **Generator functions** — only for buttons, and only together with
+  `stream_into=`; they produce streamed output (see *Streaming*).
+
+A handler that raises produces a clean error reply to that client;
+the traceback is logged server-side only, and the session stays
+usable.
+
+### Element identity: positional ids and `key=`
+
+Elements are identified by ids. By default an id is the element's
+position in builder call order (`el-0`, `el-1`, …). That is stable
+across re-renders *of the same builder path* — but a **conditional
+element can shift it**: if your builder sometimes emits an extra
+element before an input, the input's id moves, and with it the stored
+value and handler binding for that id.
+
+The remedy is `key=`, accepted by every interactive element:
+
+```python
+def inbox(page: ui.Page) -> None:
+    if page.state.get("show_banner"):
+        page.text("You have unread messages.")
+    page.button("Mark all read", on_click=mark_read, key="mark-read")
+```
+
+A keyed element's id is `key-<key>` — derived from the key, not its
+position — so conditional elements elsewhere can never shift its
+identity, value or handler. Keys must match
+`[A-Za-z0-9][A-Za-z0-9_-]*` and be unique within a render. Rule of
+thumb: key any interactive element that sits after conditional
+content. Framework widgets (`dataframe`, `tab_group`) accept `key=`
+for the same reason: their internal state is keyed by element id.
+
+### Layout and components
+
+Containers are context managers; elements built inside the `with`
+block become the container's children:
+
+```python
+def layout(page: ui.Page) -> None:
+    with page.grid(columns=2):
+        with page.card(title="Left"):
+            page.text("First column.")
+        with page.card(title="Right"):
+            page.text("Second column.")
+```
+
+The library (full details in [API.md](API.md)):
+
+- **Layout:** `row`, `column`, `card`, `grid`, `sidebar`, `tab_group`
+  / `tab`, `modal`
+- **Display:** `heading`, `text`, `badge`, `divider`, `metric`,
+  `table`, `dataframe`, `chart`, `image`
+- **Inputs:** `text_input`, `textarea`, `number_input`, `select`,
+  `checkbox`, `slider`, `file_upload`
+- **Actions & feedback:** `button`, `submit_button`, `toast`,
+  `progress`, `spinner`, `stream_output`
+
+### Styling hooks and theming
+
+Components are designed to look good with **no styling code at all**.
+Every element additionally accepts two optional hooks: `classes=`
+(extra CSS class names, for your own stylesheet) and `style=` (a
+dict of CSS properties with kebab-case names, e.g.
+`{"margin-top": "1rem"}`). You never need Tailwind classes — the
+design system is a set of CSS-variable tokens (`--zv-*`) with
+complete light and dark themes.
+
+The app picks the initial theme:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Reports", theme="dark")
+```
+
+`theme` is `"system"` (default — follow the visitor's OS setting),
+`"light"` or `"dark"`. The built-in sun/moon toggle in the app shell
+lets a visitor override it; their choice is stored in the browser and
+wins on later visits.
+
+### Forms and validation
+
+`page.form(...)` groups inputs into a validated form. Inputs inside
+the block register as fields; a `submit_button` inside it submits:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Sign up")
+
+
+@app.page("/")
+def signup(page: ui.Page) -> None:
+    page.heading("Sign up")
+
+    def submit() -> None:
+        page.state["summary"] = f"Welcome, {name}! ({email})"
+        page.toast("Signed up successfully.", variant="success")
+
+    with page.form(on_submit=submit):
+        name = page.text_input("Name", validate=ui.validators.required())
+        email = page.text_input("Email", validate=ui.validators.email())
+        page.submit_button("Sign up")
+
+    if page.state.get("summary"):
+        page.text(str(page.state["summary"]))
+```
+
+On submit, the server stores the collected values, runs each field's
+`validate=` callable, and calls `on_submit` **only if every field
+passes**. A failing field's error is rendered under the field; after
+a failed submit, editing a field re-validates that field so errors
+clear as the user fixes them. Before any submit attempt, editing a
+field never produces an error.
+
+`ui.validators` provides `required()`, `min_length(n)`,
+`max_length(n)`, `email()` and `number_range(min, max)`; a validator
+is any callable `(value) -> str | None` (error message or `None`), so
+your own functions work too. Most built-ins treat an empty value as
+*absent* and pass it — combine with `required()` for mandatory
+fields. One `validate=` per field is the current model; chain checks
+inside your own callable if a field needs several.
+
+### File uploads
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Upload")
+
+
+@app.page("/")
+def main(page: ui.Page) -> None:
+    page.heading("Upload a text file")
+    uploaded = page.file_upload("Choose a .txt file", accept=".txt", max_bytes=10_000)
+    if uploaded is None:
+        page.text("No file uploaded yet.")
+    else:
+        page.text(f"{uploaded.name} — {uploaded.size} bytes ({uploaded.content_type})")
+        page.text(f"First characters: {uploaded.text()[:40]!r}")
+```
+
+`file_upload` returns an `UploadedFile` (`name`, `size`,
+`content_type`, `read()`, `text()`) or `None`. The bytes are held in
+the session's memory and dropped when the session expires; the
+framework never persists them. Two honest warnings, also in the API
+reference: the `accept=` check is a **hint** (filename extension +
+client-asserted content type, no content sniffing — not a security
+boundary), and `UploadedFile.name` is attacker-controlled metadata —
+never use it as a filesystem path unsanitised. The total bytes a
+session holds across all uploads are capped by the app's
+`max_upload_bytes_per_session` limit (below).
+
+### Streaming
+
+A button whose handler is a **generator function** streams its
+yielded chunks into a `stream_output` region, token by token:
+
+```python
+import time
+from collections.abc import Iterator
+
+import zolvane as ui
+
+app = ui.App(title="Streaming")
+
+
+def generate() -> Iterator[str]:
+    for word in "Streaming yields chunks one at a time.".split():
+        yield word + " "
+        time.sleep(0.05)
+
+
+@app.page("/")
+def main(page: ui.Page) -> None:
+    page.heading("Streaming")
+    page.stream_output("answer")
+    page.button("Generate", on_click=generate, stream_into="answer")
+```
+
+The generator runs in a worker thread (a sleeping generator never
+blocks the event loop); each chunk is appended to a **server-side
+buffer** for the stream key and published over SSE, so the full text
+is part of every render and survives reconnects. When the generator
+finishes, the page re-renders. If it raises, an error event is
+published and shown in the page's error banner — a partial buffer
+never silently looks like a finished stream. Note the current
+limits: buffers accumulate per key for the session's life (there is
+no clear/reset API yet — examples that need a fresh region per
+exchange use a fresh key per exchange), and a second click appends
+to the same buffer. Buffers are capped per key by
+`max_stream_chars`, and concurrent streams per session by
+`max_concurrent_streams`.
+
+### Feedback: toasts, modals, progress
+
+`page.toast(message, variant=...)` queues a one-shot notification
+(`info` / `success` / `error`) delivered with the current reply,
+exactly once. `page.modal(modal_id, title)` is a container whose
+visibility is framework state, flipped with `page.open_modal(id)` /
+`page.close_modal(id)` — typically from button handlers; the built-in
+close button, a backdrop click and Escape also close it, and focus
+is trapped inside while it is open. `page.progress(value, max=...)`
+renders a determinate bar; `page.spinner(label)` an indeterminate
+loading indicator.
+
+### Running and deploying
+
+```bash
+zolvane run app.py                        # 127.0.0.1:8000
+zolvane run app.py --port 8080 --reload   # development reload
+zolvane run app.py --host 0.0.0.0         # behind a reverse proxy
+zolvane --version
+```
+
+`--reload` restarts on edits to the app file (development only).
+`--open` opens the URL in a browser once the server answers.
+`--proxy-headers` trusts `X-Forwarded-*` — only behind a trusted
+proxy. `ZOLVANE_HOST` / `ZOLVANE_PORT` set the flag defaults.
+`GET /health` returns `{"status": "ok"}` as a liveness check.
+
+Production deployment — nginx (WebSocket upgrade + unbuffered SSE),
+systemd, and a Docker example — is covered in
+[DEPLOYMENT.md](DEPLOYMENT.md).
+
+### Limits, honestly
+
+- **Single worker.** Sessions live in process memory, so a Zolvane
+  app runs as **one process with one worker** (`--workers` refuses
+  anything else). Sessions are lost on restart. Multi-worker serving
+  would need an external session store, which is out of scope for
+  now.
+- **Resource caps.** Session creation is unauthenticated, so `App`
+  carries server-enforced limits with generous defaults:
+  `max_sessions=1000` (creation beyond the cap → HTTP 503),
+  `max_upload_bytes_per_session=50_000_000`,
+  `max_stream_chars=1_000_000`, `max_concurrent_streams=4`. Tune
+  them in the `App(...)` constructor. They bound resource use; they
+  are **not** a substitute for authentication and rate limiting in
+  front of a public deployment — see
+  [THREAT_MODEL.md](THREAT_MODEL.md).
+- **Performance.** Measured, not estimated: see
+  [PERFORMANCE.md](PERFORMANCE.md) (on the development sandbox:
+  session creation ~1.9 ms, WebSocket round-trip ~1 ms, ~600
+  clicks/second across 50 concurrent sessions on the gallery page).
+- **Charts are intentionally minimal** (bar/line, no axis labels,
+  legends or tooltips).
+- **No radio-group component yet** — `select` is the single-choice
+  input; the quiz example in [the gallery](../examples/README.md)
+  uses it that way.
+
+## Where next
+
+- [TUTORIALS.md](TUTORIALS.md) — build a dashboard and a streaming
+  chat app step by step.
+- [API.md](API.md) — the complete API reference.
+- [../examples/README.md](../examples/README.md) — the example
+  gallery: dashboard, AI chat, admin panel, quiz, and more.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — how the runtime works inside.
