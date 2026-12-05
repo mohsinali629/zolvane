@@ -448,6 +448,18 @@ release) requires the maintainer's explicit authorisation.
   - **API.md `page.table` clause corrected:** the header comes from
     the first row's keys — keys appearing only in later rows are
     dropped, missing keys render as empty cells.
+- **First full CI run (2026-12-05, on the Phase 7 push)** — five of
+  six jobs green (Python 3.11, 3.12, 3.13, Frontend, Packaging);
+  the Python 3.10 job failed exactly one test
+  (`test_sse_known_session_opens_an_event_stream`,
+  `asyncio.exceptions.TimeoutError`; 229 passed there). Root cause:
+  the SSE keep-alive handler caught the builtin `TimeoutError`, but
+  on Python 3.10 `asyncio.wait_for` raises `asyncio.TimeoutError`,
+  a distinct class until the 3.11 unification. Fixed by catching
+  `asyncio.TimeoutError` (alias of the builtin from 3.11 on);
+  verified locally on 3.12 (full suite green, no regression) — the
+  re-run 3.10 CI job is the definitive check for that version, as
+  no 3.10 interpreter exists in the development environment.
   - **Guide wording:** "Treat session URLs like credentials" —
     session ids live in `sessionStorage`, not URLs; the text now
     gives the accurate bearer-capability statement.
