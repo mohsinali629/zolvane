@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 9 hardening — per-client session cap and HTTP Origin
+  checks:**
+  - **`App(..., max_sessions_per_client=100)`** (keyword-only,
+    positive int, validated like the other caps): session creation
+    beyond one client's share of live sessions is refused with
+    HTTP 503, so a single client can no longer fill the global
+    `max_sessions` cap and deny everyone else. The client is
+    identified by its direct peer address as the server sees it —
+    behind a reverse proxy that is the proxy unless the server runs
+    with `--proxy-headers` (see `docs/THREAT_MODEL.md`).
+  - **Origin checks on state-creating HTTP:** `POST /api/sessions`
+    and the upload endpoint now apply the WebSocket handshake's
+    Origin policy — a present-but-mismatched `Origin` is refused
+    with HTTP 403 (a malformed one is refused cleanly, never a
+    500); a missing `Origin` (non-browser clients) stays allowed.
+
 - **Phase 7 documentation & example gallery** (docs accuracy
   approach recorded in ADR 0010):
   - **User guide** (`docs/GUIDE.md`): installation, quickstart, and
@@ -118,6 +134,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ZOLVANE_PACKAGING_TESTS=1` (slow — real builds).
 
 ### Fixed
+
+- **Phase 9 hardening batch** (the static findings of the external
+  expert panel review of 2026-12-07, addressed test-first — each
+  problem was demonstrated against the pre-fix code before fixing):
+  - **Concurrent dispatches on one session could interleave:** two
+    connections sharing a session id (or a dispatch racing a
+    streaming generator's completion render) could run handler
+    bodies concurrently against the session's registries. Sessions
+    now own an `asyncio.Lock`; dispatch and the stream-completion
+    render hold it. The lock is never held while a generator runs,
+    so a long stream never blocks interaction.
+  - **Sync `dispatch_event` hung on a cross-loop contended lock**
+    (Phase 9 independent-review finding S1): if the session lock was
+    held by an async dispatch on another thread's event loop, the
+    synchronous wrapper's fresh loop waited for a wakeup that can
+    never cross loops — the call hung forever, even past the
+    holder's release. The wrapper now checks the lock first and
+    raises `DispatchError` immediately in that case. (Mixing sync
+    and async dispatch on one session across threads remains
+    unsupported; the server's own HTTP/WebSocket path never uses
+    the sync wrapper and was never affected.)
+  - **Oversize chunked uploads were consumed in full before being
+    rejected:** with no `Content-Length`, the old exact check ran
+    only after the whole body arrived. The upload body is now
+    counted at the ASGI receive level and reading stops with
+    HTTP 413 as soon as the limit is crossed.
+  - **Unbounded queues and WebSocket messages:** SSE subscriber
+    queues and the stream producer queue are bounded at 1000 items;
+    a subscriber that does not consume is dropped (its stream ends
+    and the client re-syncs) instead of growing memory without
+    bound, and publishers never block on it. WebSocket messages
+    over 1 MiB get an error reply and a 1009 close.
+  - **Frontend — session restore crossed pages:** a session id
+    stored by one page of an app was restored on another page of
+    the same app (same tab), rendering the wrong page's tree. The
+    stored path is now kept alongside the id and restore only
+    happens when it matches the current path.
+  - **Frontend — one reply cleared every busy button:** the busy
+    state was a single id cleared by any reply; with two sends in
+    flight the second button stopped looking busy early. Busy ids
+    are now a FIFO-matched set.
+  - **Frontend — slider drags flooded the server:** every pointer
+    movement sent a change event (a full server round-trip each).
+    Slider sends are now coalesced — at most one per 100 ms during
+    a drag, with the final value flushed exactly once on release;
+    the thumb tracks the drag locally in the meantime.
+  - **Frontend — modal stack reshuffled on re-render:** the focus
+    trap's effect depended on the node object (a fresh object every
+    tree), so every render re-registered open modals and could
+    reorder the stack when tree order differed from open order —
+    Escape could close the wrong modal. The effect is now keyed on
+    the modal's stable element id.
+  - **CLI loader left failed modules in `sys.modules`:** a module
+    that raised during import stayed registered half-initialised,
+    poisoning later imports and `--reload` retries; it is now
+    removed before the error propagates. A module defining several
+    distinct `App` instances with none named `app` now fails with a
+    clear "multiple" error instead of silently serving the first.
+  - **`select()` internals:** the stale-value reset (a stored value
+    that fell out of the current options) used a duplicated id
+    derivation and mutated session state before the element
+    existed. It now runs through `_add_input`'s sanitize hook on
+    the element's real allocated id. No behaviour change.
 
 - **Phase 8 confirmed-fix batch** (the five bugs confirmed by the
   external expert panel review of 2026-12-07, each independently
