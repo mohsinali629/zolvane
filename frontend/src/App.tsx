@@ -3,13 +3,18 @@
  *
  * Lifecycle:
  *  1. On load, restore the stored session id (sessionStorage) by fetching
- *     its current tree, or create a fresh session with
- *     POST /api/sessions for the current path (protocol 2: patch replies
- *     enabled — see ./patch.ts).
+ *     its current tree — but only if the id was stored for THIS path
+ *     (Phase 9: the stored path is kept alongside the id; a session
+ *     belongs to the page that created it, so an id from another page
+ *     of the same app must not be reused here). Otherwise create a
+ *     fresh session with POST /api/sessions for the current path
+ *     (protocol 2: patch replies enabled — see ./patch.ts).
  *  2. Open WebSocket /ws/{session_id}; render every {"type":"tree"}
  *     message and apply every {"type":"patch"} message to the local
  *     tree; show {"type":"error"} messages in a visible banner. While a
- *     click/submit reply is outstanding, that button is busy.
+ *     click/submit reply is outstanding, that button is busy (Phase 9:
+ *     tracked as a set — concurrent sends keep their own buttons busy
+ *     until their own replies arrive).
  *  3. Open the SSE channel /api/sessions/{session_id}/events for
  *     streaming: "stream" events update stream_output nodes locally,
  *     "refresh" re-fetches the tree, and an "error" event (a generator
@@ -36,6 +41,8 @@ import {
 import type { ClientEventMessage, Effect, ServerMessage, UITree } from "./types";
 
 const SESSION_STORAGE_KEY = "zv-session-id";
+/** The path the stored session id was created for (Phase 9). */
+const SESSION_PATH_STORAGE_KEY = "zv-session-path";
 const MAX_RECONNECT_ATTEMPTS = 3;
 const TOAST_AUTO_DISMISS_MS = 5000;
 
@@ -76,7 +83,13 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Element ids of sends whose replies are still outstanding, in
+  // send order (Phase 9). Replies carry no element id, but the
+  // server processes one connection's messages sequentially, so
+  // replies arrive in send order and the OLDEST outstanding id is
+  // the one each reply ends.
+  const busyQueueRef = useRef<string[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -160,9 +173,19 @@ export default function App() {
         setError("Received a malformed message from the server.");
         return;
       }
-      // Any reply — tree, patch or error — ends the busy state of the
-      // button whose event is outstanding.
-      setBusyId(null);
+      // Any reply — tree, patch or error — ends the busy state of
+      // the OLDEST outstanding send (Phase 9). Before Phase 9 a
+      // single busyId was cleared by any reply, so with two sends in
+      // flight the second button stopped looking busy when the
+      // first reply arrived.
+      const finished = busyQueueRef.current.shift();
+      if (finished !== undefined) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(finished);
+          return next;
+        });
+      }
       if (message.type === "tree") {
         setTree(message.tree);
         setError(null);
@@ -178,6 +201,11 @@ export default function App() {
     };
     socket.onclose = () => {
       setConnected(false);
+      // No reply will ever arrive for sends outstanding on a closed
+      // socket — clear their busy state rather than leaving buttons
+      // disabled forever.
+      busyQueueRef.current = [];
+      setBusyIds(new Set());
       if (unmountedRef.current) {
         return;
       }
@@ -256,7 +284,18 @@ export default function App() {
     const start = async () => {
       try {
         const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-        const restored = stored ? await fetchTree(stored) : null;
+        const storedPath = window.sessionStorage.getItem(SESSION_PATH_STORAGE_KEY);
+        // Path-aware restore (Phase 9): a session id is bound to the
+        // page that created it — its tree and handlers belong to
+        // that page's builder — so only restore when the id was
+        // stored for the path being loaded now. An id stored by a
+        // different page (same tab, same origin) is left untouched
+        // server-side and simply not reused; a fresh session is
+        // created for this path instead and both keys overwritten.
+        const restored =
+          stored && storedPath === window.location.pathname
+            ? await fetchTree(stored)
+            : null;
         if (cancelled) {
           return;
         }
@@ -273,6 +312,10 @@ export default function App() {
           sessionIdRef.current = created.session_id;
           setSessionId(created.session_id);
           window.sessionStorage.setItem(SESSION_STORAGE_KEY, created.session_id);
+          window.sessionStorage.setItem(
+            SESSION_PATH_STORAGE_KEY,
+            window.location.pathname,
+          );
           setTree(created.tree);
           applyAppTheme(created.tree.theme);
           pushEffects(created.effects);
@@ -306,10 +349,12 @@ export default function App() {
   const send = useCallback((message: ClientEventMessage) => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
-      // Loading state: a click/submit marks its button busy until the
-      // server's reply (tree, patch or error) arrives.
+      // Loading state: a click/submit marks its button busy until
+      // the server's reply (tree, patch or error) for THAT send
+      // arrives (Phase 9: queued FIFO — see busyQueueRef).
       if (message.event === "click" || message.event === "submit") {
-        setBusyId(message.element_id);
+        busyQueueRef.current.push(message.element_id);
+        setBusyIds((current) => new Set(current).add(message.element_id));
       }
       socket.send(JSON.stringify(message));
     } else {
@@ -330,7 +375,7 @@ export default function App() {
         <TreeView
           tree={tree}
           send={send}
-          busyId={busyId}
+          busyIds={busyIds}
           sessionId={sessionId}
           onUploadError={setError}
         />
