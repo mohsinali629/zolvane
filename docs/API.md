@@ -286,9 +286,9 @@ page.metric("Total revenue", "$12,400", delta="+8.1% vs last month")
 #### `page.table(rows, columns=None, *, classes=None, style=None)`
 
 Add a data table (rendered as a real `<table>`). `rows` is either a
-list of dicts (the header comes from the **first row's keys**, or
-`columns` if given; keys that appear only in later rows are dropped,
-and keys missing from a row render as empty cells) or a list of row lists
+list of dicts (the header is the **union of all rows' keys** in
+first-seen order, or `columns` if given; keys missing from a row
+render as empty cells) or a list of row lists
 (`columns` supplies the header; without it there is no header row).
 Mixing dict rows and list rows raises `ValueError`; ragged list
 rows are padded with empty strings. Cell values must be JSON
@@ -304,7 +304,8 @@ forgotten silently. Returns `None`.
 
 Add a sortable, paginated data table. Rows follow `page.table`
 semantics. Clicking a column header toggles server-side sorting by
-that column (ascending, then descending); when the rows exceed
+that column (ascending, then descending); rows whose sort-column
+value is `None` stay last in both directions. When the rows exceed
 `page_size` (a positive int), a footer shows Previous / Next
 buttons and "Page x of y". Sort and page state are framework state
 on the session, keyed by this element's id — use `key=` to pin the
