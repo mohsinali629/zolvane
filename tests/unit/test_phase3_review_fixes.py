@@ -71,19 +71,27 @@ def test_modal_toggle_keeps_input_ids_and_values() -> None:
     before_id, inside_id, after_id = input_ids
     assert seen == {"before": "", "inside": "", "after": ""}
 
-    # Store a distinct value in each input while the modal is closed.
+    # Store a distinct value in each input. Before/After are rendered
+    # while the modal is closed, so their values are set now. Inside is
+    # sink-built while closed — and since Phase 8 (dispatch is limited
+    # to the rendered tree), its value can only be set once the modal
+    # is open. That ordering is the point of this test's property, not
+    # a weakening of it: what matters is that no value migrates when
+    # the modal toggles, whenever it was stored.
     dispatch_event(app, session, EventMessage(before_id, "change", "before-value"))
-    dispatch_event(app, session, EventMessage(inside_id, "change", "inside-value"))
     dispatch_event(app, session, EventMessage(after_id, "change", "after-value"))
+
+    # Open the modal, then store the Inside input's value.
+    button_id = next(eid for eid, kind in session.elements.items() if kind == "button")
+    dispatch_event(app, session, EventMessage(button_id, "click"))
+    tree = dispatch_event(app, session, EventMessage(inside_id, "change", "inside-value"))
     assert seen == {
         "before": "before-value",
         "inside": "inside-value",
         "after": "after-value",
     }
 
-    # Open the modal: every input keeps its id and shows its own value.
-    button_id = next(eid for eid, kind in session.elements.items() if kind == "button")
-    tree = dispatch_event(app, session, EventMessage(button_id, "click"))
+    # With the modal open: every input keeps its id and shows its own value.
     by_label = inputs_by_label(tree)
     assert by_label["Before"]["id"] == before_id
     assert by_label["Before"]["props"]["value"] == "before-value"
