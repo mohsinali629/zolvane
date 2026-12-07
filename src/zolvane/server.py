@@ -99,6 +99,17 @@ Phase 6 hardening (see docs/THREAT_MODEL.md and ADR 0009):
   comments no longer touch the session, so an idle SSE connection does
   not postpone session expiry; real activity (events, tree fetches,
   uploads, stream progress) still does.
+
+Phase 8 additions (see docs/THREAT_MODEL.md):
+
+* **Dispatch is limited to the rendered tree.** Handlers are registered
+  for sink-built elements (children of a closed modal, content of an
+  inactive tab) so their positional ids stay stable, but dispatch now
+  rejects any element id that is not present in the session's current
+  rendered tree — a client cannot invoke a handler it cannot see.
+* **API responses are not cacheable.** Responses under ``/api/`` carry
+  ``Cache-Control: no-store`` (they embed per-session state); static
+  frontend assets are unaffected and stay cacheable.
 """
 
 from __future__ import annotations
@@ -208,6 +219,12 @@ class SecurityHeadersMiddleware:
     WebSocket handshake's success path — that channel is protected by
     the origin check instead). Existing header values set by the app
     or by Starlette are never overwritten (``setdefault`` semantics).
+
+    Phase 8: responses under ``/api/`` also get ``Cache-Control:
+    no-store`` — they embed per-session state (trees, session ids in
+    payloads) and must not be stored by browsers or intermediaries.
+    Static frontend assets are deliberately not covered: they are
+    content-stable files and stay cacheable.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -224,6 +241,8 @@ class SecurityHeadersMiddleware:
                 headers.setdefault("x-content-type-options", "nosniff")
                 headers.setdefault("referrer-policy", "no-referrer")
                 headers.setdefault("content-security-policy", CONTENT_SECURITY_POLICY)
+                if str(scope.get("path", "")).startswith("/api/"):
+                    headers.setdefault("cache-control", "no-store")
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -363,6 +382,29 @@ def _find_node(tree: dict[str, Any] | None, element_id: str) -> dict[str, Any] |
     return None
 
 
+def _rendered_ids(tree: dict[str, Any] | None) -> set[str]:
+    """All element ids present in a rendered tree (recursive).
+
+    Dispatch validates against this set (Phase 8): handlers are
+    registered for sink-built elements too (children of a closed
+    modal, content of an inactive tab), but only ids present in the
+    session's current tree — the ids a client can actually see — may
+    be dispatched to. The root ``page`` node carries no id; every
+    element node below it does.
+    """
+    ids: set[str] = set()
+    if tree is None:
+        return ids
+    stack: list[dict[str, Any]] = [tree]
+    while stack:
+        node = stack.pop()
+        node_id = node.get("id")
+        if isinstance(node_id, str):
+            ids.add(node_id)
+        stack.extend(node.get("children", []))
+    return ids
+
+
 def _current_value(session: Session, element_id: str) -> Any:
     """The element's current value: the stored input value if one has
     been committed, otherwise the value in the session's current tree."""
@@ -414,7 +456,10 @@ async def _dispatch_submit(app: App, session: Session, message: EventMessage) ->
 
     1. Store every pending value the client collected from the form
        subtree (coerced per element spec; coercion failures become
-       field errors, not dispatch errors).
+       field errors, not dispatch errors). Only fields present in the
+       rendered tree take part: sink-built fields (closed modal,
+       inactive tab) are registered but not visible, so their payload
+       values are ignored and their validators do not run.
     2. Re-render, then run each field's validator on its fresh value.
     3. If any field fails: record the errors (they attach to the nodes
        at render) and return the tree WITHOUT calling ``on_submit``.
@@ -427,10 +472,19 @@ async def _dispatch_submit(app: App, session: Session, message: EventMessage) ->
     form = session.forms.get(form_id)
     if form is None:
         raise DispatchError("the form is no longer part of the page")
-    fields = list(form["fields"])
-    # A submit attempt validates every field of the form. From now on,
-    # each field's `change` events re-validate it (clearing or updating
-    # its error) — see the validation gating in dispatch_event_async.
+    # Only fields present in the rendered tree take part in a submit
+    # (Phase 8, submit-payload gap): a field built into a sink — inside
+    # a closed modal or an inactive tab — is registered as a form field
+    # so its id stays stable, but a client cannot see it, so a crafted
+    # submit must not be able to write its value or have its validator
+    # run. Such payload values are silently ignored, matching how this
+    # function already treats values for ids that are not form fields,
+    # disabled fields, and file-upload fields: skipped, never an error.
+    fields = [field_id for field_id in form["fields"] if field_id in _rendered_ids(session.tree)]
+    # A submit attempt validates every (rendered) field of the form.
+    # From now on, each field's `change` events re-validate it
+    # (clearing or updating its error) — see the validation gating in
+    # dispatch_event_async.
     session.submitted_forms.add(form_id)
     session.validated_fields.update(fields)
     pending = message.values or {}
@@ -453,7 +507,9 @@ async def _dispatch_submit(app: App, session: Session, message: EventMessage) ->
     form = session.forms.get(form_id)
     if form is None:
         raise DispatchError("the form is no longer part of the page")
-    fields = list(form["fields"])
+    # Re-filter against the fresh tree (same rule as above): validation
+    # covers exactly the fields the client could see at submit time.
+    fields = [field_id for field_id in form["fields"] if field_id in _rendered_ids(session.tree)]
     errors: dict[str, str] = {}
     for field_id in fields:
         if field_id in coercion_errors:
@@ -497,10 +553,19 @@ async def dispatch_event_async(
     Raises :class:`DispatchError` for client-visible problems. Exceptions
     raised by user handlers or builders propagate to the caller, which
     logs them and answers with a generic error.
+
+    Phase 8: an element id that is registered but absent from the
+    session's current rendered tree is rejected. Sink-built elements
+    (children of a closed modal, content of an inactive tab) register
+    handlers so their ids stay stable, but they are not rendered —
+    and a client must not be able to invoke handlers it cannot see,
+    since positional ids are guessable.
     """
     element_type = session.elements.get(message.element_id)
     if element_type is None:
         raise DispatchError(f"unknown element {message.element_id!r}")
+    if message.element_id not in _rendered_ids(session.tree):
+        raise DispatchError(f"element {message.element_id!r} is not in the current tree")
 
     if message.event == "submit":
         return await _dispatch_submit(app, session, message)
