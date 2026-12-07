@@ -13,8 +13,9 @@
  *
  * Commit model (mirrors the Python docstrings): text-like inputs
  * (text_input, number_input) commit a `change` event on blur or Enter;
- * textarea commits on blur; select, checkbox and slider commit
- * immediately on change.
+ * textarea commits on blur; select and checkbox commit immediately on
+ * change; the slider coalesces during a drag (Phase 9: at most one
+ * event per 100 ms, with the final value flushed on release).
  *
  * Phase 4 nodes: `form` (collects its subtree's input values when its
  * submit_button is clicked and sends one `submit` event), `file_upload`
@@ -27,7 +28,9 @@
  * (inline SVG bar/line). Inputs with an `error` prop render it under
  * the field with aria-invalid + role="alert". While an event reply is
  * outstanding, the clicked button is busy (aria-busy, disabled,
- * spinner) — the app shell passes that element's id as `busyId`.
+ * spinner) — the app shell passes the set of busy element ids as
+ * `busyIds` (Phase 9: a set, so concurrent sends each keep their own
+ * button busy until their own reply arrives).
  */
 
 import {
@@ -137,8 +140,12 @@ function deltaDirection(delta: string): "up" | "down" | "flat" {
 /** Rendering context threaded through the tree (Phase 4). */
 export interface ViewEnv {
   send: SendEvent;
-  /** Id of the button whose event reply is outstanding, if any. */
-  busyId?: string | null;
+  /**
+   * Ids of the buttons whose event replies are outstanding (Phase
+   * 9: a set, not a single id — two sends can be in flight at once,
+   * and each button stays busy until its own reply arrives).
+   */
+  busyIds?: ReadonlySet<string>;
   /** Current session id (needed by the file-upload endpoint). */
   sessionId?: string | null;
   /** Reports an upload failure to the app shell's error banner. */
@@ -290,15 +297,86 @@ function CheckboxNode({ node, send }: { node: UINode; send: SendEvent }) {
   );
 }
 
+/** Milliseconds between coalesced slider sends during a drag. */
+const SLIDER_SEND_INTERVAL_MS = 100;
+
 function SliderNode({ node, send }: { node: UINode; send: SendEvent }) {
   const min = numberProp(node, "min", 0);
   const max = numberProp(node, "max", 100);
-  const value = numberProp(node, "value", min);
+  const serverValue = numberProp(node, "value", min);
+  const elementId = node.id;
+  // Coalesced commits (Phase 9). A drag fires `change` per pointer
+  // movement, and every event costs a full server round-trip +
+  // re-render — before Phase 9 a single drag could send dozens. The
+  // slider now keeps a local draft so the thumb and readout track
+  // the pointer immediately, and coalesces the wire traffic:
+  //
+  // - during a drag, at most one send per SLIDER_SEND_INTERVAL_MS,
+  //   carrying the latest value at that moment;
+  // - on release (pointer up, blur, key up) the pending value is
+  //   flushed immediately — so the value the user lands on is always
+  //   delivered, exactly once (a flush with nothing new to send is a
+  //   no-op, and the flush cancels the trailing timer);
+  // - the wire semantics are unchanged: one string `change` event,
+  //   exactly like any other input.
+  const [draft, setDraft] = useState(serverValue);
+  const lastSentRef = useRef<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  // The tree stays the source of truth — except mid-drag: while a
+  // newer value is still pending, the server's echo of our own last
+  // coalesced send must not drag the thumb backwards.
+  useEffect(() => {
+    if (pendingRef.current === null) {
+      setDraft(serverValue);
+    }
+  }, [serverValue]);
+
+  const flush = () => {
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending !== null && pending !== lastSentRef.current) {
+      lastSentRef.current = pending;
+      send({
+        type: "event",
+        element_id: elementId,
+        event: "change",
+        value: pending,
+      });
+    }
+  };
+
+  // Never leave a coalescing timer behind on unmount. (Nothing is
+  // sent from here: an unmounted slider's element no longer exists
+  // server-side, so a late send would only draw an error reply.)
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== undefined) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+    };
+  }, []);
+
+  const onChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value;
+    setDraft(Number(value));
+    pendingRef.current = value;
+    if (timerRef.current === undefined) {
+      timerRef.current = window.setTimeout(flush, SLIDER_SEND_INTERVAL_MS);
+    }
+  };
+
   return (
     <div className="zv-field">
       <label className="zv-field-label" htmlFor={node.id}>
         {stringProp(node, "label")}
-        <span className="zv-slider-value">{value}</span>
+        <span className="zv-slider-value">{draft}</span>
       </label>
       <input
         id={node.id}
@@ -307,8 +385,11 @@ function SliderNode({ node, send }: { node: UINode; send: SendEvent }) {
         style={styleFor(node)}
         min={min}
         max={max}
-        value={value}
-        onChange={(event) => send(eventMessageFor(node, "change", event.target.value))}
+        value={draft}
+        onChange={onChange}
+        onPointerUp={flush}
+        onBlur={flush}
+        onKeyUp={flush}
       />
     </div>
   );
@@ -364,6 +445,7 @@ const FOCUSABLE_SELECTOR =
 
 function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
   const send = env.send;
+  const nodeId = node.id;
   const titleId = `${node.id}-title`;
   const close = () => send(eventMessageFor(node, "close"));
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -384,6 +466,17 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
   // Focus trap + Escape (Phase 6): while this modal is the topmost
   // open one, Tab/Shift+Tab cycle through its focusable elements and
   // Escape closes only it. Non-topmost modals ignore both keys.
+  //
+  // The effect is keyed on the modal's stable element id, NOT on the
+  // node object (Phase 9): the server sends a fresh tree — fresh node
+  // objects — on every render, so depending on `node` tore this
+  // effect down and re-registered it on EVERY render, popping and
+  // re-pushing the stack entry. When the tree's order differed from
+  // the order the modals were opened in, that reshuffled the stack
+  // and Escape closed the wrong modal. The id is stable across
+  // renders, so the entry now stays where the modal's opening put
+  // it; the close message is built from the id directly (it is all
+  // the effect needs from the node).
   useEffect(() => {
     const entry = {};
     openModalStack.push(entry);
@@ -392,7 +485,7 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
         return; // another modal is on top of this one
       }
       if (event.key === "Escape") {
-        close();
+        send({ type: "event", element_id: nodeId, event: "close" });
         return;
       }
       if (event.key !== "Tab") {
@@ -431,7 +524,7 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
       }
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [node, send]);
+  }, [nodeId, send]);
 
   return (
     <div
@@ -489,7 +582,7 @@ function FormNode({ node, env }: { node: UINode; env: ViewEnv }) {
 }
 
 function SubmitButtonNode({ node, env }: { node: UINode; env: ViewEnv }) {
-  const busy = env.busyId === node.id;
+  const busy = env.busyIds?.has(node.id) ?? false;
   const variant = stringProp(node, "variant") || "primary";
   const onClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     // Collect the enclosing form subtree's current input values from
@@ -792,17 +885,17 @@ function ChartNode({ node }: { node: UINode }) {
 export function NodeView({
   node,
   send,
-  busyId,
+  busyIds,
   sessionId,
   onUploadError,
 }: {
   node: UINode;
   send: SendEvent;
-  busyId?: string | null;
+  busyIds?: ReadonlySet<string>;
   sessionId?: string | null;
   onUploadError?: (message: string) => void;
 }) {
-  const env: ViewEnv = { send, busyId, sessionId, onUploadError };
+  const env: ViewEnv = { send, busyIds, sessionId, onUploadError };
   switch (node.type) {
     case "heading": {
       const level = numberProp(node, "level", 1);
@@ -896,7 +989,7 @@ export function NodeView({
       );
     case "button": {
       const variant = stringProp(node, "variant") || "primary";
-      const busy = busyId === node.id;
+      const busy = busyIds?.has(node.id) ?? false;
       return (
         <button
           type="button"
@@ -992,17 +1085,17 @@ export function NodeView({
 export function TreeView({
   tree,
   send,
-  busyId,
+  busyIds,
   sessionId,
   onUploadError,
 }: {
   tree: UITree;
   send: SendEvent;
-  busyId?: string | null;
+  busyIds?: ReadonlySet<string>;
   sessionId?: string | null;
   onUploadError?: (message: string) => void;
 }) {
-  const env: ViewEnv = { send, busyId, sessionId, onUploadError };
+  const env: ViewEnv = { send, busyIds, sessionId, onUploadError };
   const sidebars = tree.children.filter((node) => node.type === "sidebar");
   if (sidebars.length === 0) {
     return (
