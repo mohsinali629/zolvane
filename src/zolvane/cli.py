@@ -89,9 +89,16 @@ def _reload_app():  # type: ignore[no-untyped-def]
 
 
 def _port_in_use(host: str, port: int) -> bool:
-    """Best-effort check: can we bind ``(host, port)`` right now?"""
+    """Best-effort check: can we bind ``(host, port)`` right now?
+
+    The socket family must match the host: an ``AF_INET`` socket cannot
+    bind an IPv6 host (``"::"``, ``"::1"``) at all — the bind raises
+    ``OSError`` for the address-family mismatch, which used to be
+    misreported as "port in use" on a completely free port (Phase 8).
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
             sock.bind((host, port))
     except OSError:
         return True
