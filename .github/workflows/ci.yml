@@ -128,3 +128,24 @@ jobs:
         env:
           ZOLVANE_PACKAGING_TESTS: "1"
         run: ZOLVANE_WHEEL=$(ls dist/*.whl) pytest tests/packaging -v
+
+  security:
+    name: Security (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pip-audit
+
+      # --skip-editable: zolvane itself is not on PyPI and cannot be
+      # audited; this audits its resolved dependencies only (Phase 8).
+      - name: Audit dependencies
+        run: pip-audit --skip-editable
