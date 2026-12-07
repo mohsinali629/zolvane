@@ -1,5 +1,6 @@
 """Unit tests: the CLI app loader (``zolvane.cli.load_app``)."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,3 +45,54 @@ def test_load_finds_app_not_named_app(tmp_path: Path) -> None:
     )
     app = load_app(source)
     assert app.title == "Renamed"
+
+
+# -- Phase 9: loader hygiene ---------------------------------------------------
+
+
+def test_failed_import_removes_module_from_sys_modules(tmp_path: Path) -> None:
+    # A module that raises during import must not stay registered in
+    # sys.modules: a half-initialised module under the loader's name
+    # would poison later imports (and --reload retries) with the
+    # broken state instead of re-executing the fixed file.
+    source = tmp_path / "exploding.py"
+    source.write_text("raise RuntimeError('boom at import')\n", encoding="utf-8")
+    with pytest.raises(AppLoadError, match="failed to import"):
+        load_app(source)
+    assert "zolvane_app_exploding" not in sys.modules
+
+
+def test_multiple_distinct_apps_without_app_attribute_fail_loudly(
+    tmp_path: Path,
+) -> None:
+    # Two different App instances and no attribute named `app`: the
+    # loader must not silently pick one — which app gets served is
+    # the author's decision, so this is a clear error instead.
+    source = tmp_path / "twoapps.py"
+    source.write_text(
+        "import zolvane as ui\n\nfirst = ui.App(title='First')\nsecond = ui.App(title='Second')\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AppLoadError, match="multiple"):
+        load_app(source)
+
+
+def test_same_instance_under_two_names_is_accepted(tmp_path: Path) -> None:
+    # The same instance bound to two names is ONE app, not two.
+    source = tmp_path / "aliased.py"
+    source.write_text(
+        "import zolvane as ui\n\nfirst = ui.App(title='Only')\nsecond = first\n",
+        encoding="utf-8",
+    )
+    app = load_app(source)
+    assert app.title == "Only"
+
+
+def test_app_attribute_wins_over_other_instances(tmp_path: Path) -> None:
+    source = tmp_path / "named.py"
+    source.write_text(
+        "import zolvane as ui\n\nother = ui.App(title='Other')\napp = ui.App(title='Main')\n",
+        encoding="utf-8",
+    )
+    app = load_app(source)
+    assert app.title == "Main"
