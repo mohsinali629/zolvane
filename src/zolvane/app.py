@@ -1181,10 +1181,26 @@ class Page:
         direction = state.get("dir", "asc")
         ordered = body
         if isinstance(sort_index, int) and 0 <= sort_index < len(header):
-            ordered = sorted(
-                body,
-                key=lambda row: _sort_key(row[sort_index] if sort_index < len(row) else None),
-                reverse=direction == "desc",
+
+            def cell_at(row: list[Any]) -> Any:
+                return row[sort_index] if sort_index < len(row) else None
+
+            # Rows whose sort-column value is None are partitioned out
+            # and appended after the sorted rows (Phase 8): _sort_key
+            # maps None to the largest key, so a plain descending sort
+            # used to flip missing values to the FRONT. Missing values
+            # now stay last in both directions, in their original
+            # relative order; the present rows keep the mixed-type
+            # _sort_key ordering (stable in both directions).
+            present = [row for row in body if cell_at(row) is not None]
+            missing = [row for row in body if cell_at(row) is None]
+            ordered = (
+                sorted(
+                    present,
+                    key=lambda row: _sort_key(cell_at(row)),
+                    reverse=direction == "desc",
+                )
+                + missing
             )
         total = len(ordered)
         pages = max(1, math.ceil(total / page_size))
@@ -1347,7 +1363,19 @@ def _normalize_table(
         raise ValueError("table rows must not mix dict rows and list rows")
     if rows and all(isinstance(row, dict) for row in rows):
         dict_rows = [row for row in rows if isinstance(row, dict)]
-        header = list(columns) if columns is not None else list(dict_rows[0].keys())
+        if columns is not None:
+            header = list(columns)
+        else:
+            # The header is the union of all rows' keys, in first-seen
+            # order (Phase 8): taking only the first row's keys silently
+            # dropped any key that appeared first in a later row. A row
+            # missing a key gets ``row.get`` → ``None`` → the same empty
+            # cell a missing value has always produced.
+            header = []
+            for row in dict_rows:
+                for key in row:
+                    if key not in header:
+                        header.append(key)
         body = [[_cell(row.get(column)) for column in header] for row in dict_rows]
         return header, body
     list_rows = [list(row) for row in rows]
@@ -1360,8 +1388,12 @@ def _normalize_table(
 def _sort_key(value: Any) -> tuple[int, float, str]:
     """A total-order key for dataframe sorting over mixed cell types.
 
-    Numbers sort numerically before strings; ``None`` sorts last (in
-    ascending order). The tuple shape keeps comparisons type-safe.
+    Numbers sort numerically before strings. ``None`` maps to the
+    largest key, but :meth:`Page.dataframe` partitions ``None`` rows
+    out before sorting, so missing values stay last in *both*
+    directions; the ``None`` arm here only keeps this function total
+    if it is ever called with one. The tuple shape keeps comparisons
+    type-safe.
     """
     if isinstance(value, bool):
         return (0, float(value), "")
