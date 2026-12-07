@@ -114,6 +114,25 @@ def test_security_headers_on_all_http_responses() -> None:
     assert_security_headers(client.get("/api/sessions/nope/tree"))
 
 
+def test_api_responses_carry_cache_control_no_store() -> None:
+    """Phase 8: API responses embed per-session state and must not be
+    stored by browsers or intermediaries; non-API responses (the app
+    shell, health) are not forced to no-store, so static assets stay
+    cacheable."""
+    client = TestClient(create_app(make_counter_app()))
+    created = client.post("/api/sessions", json={"path": "/"})
+    assert created.headers["cache-control"] == "no-store"
+    session_id = created.json()["session_id"]
+    tree = client.get(f"/api/sessions/{session_id}/tree")
+    assert tree.headers["cache-control"] == "no-store"
+    # API error responses carry it too.
+    missing = client.get("/api/sessions/nope/tree")
+    assert missing.headers["cache-control"] == "no-store"
+    # Outside /api/, no-store is not imposed.
+    assert "cache-control" not in client.get("/").headers
+    assert "cache-control" not in client.get("/health").headers
+
+
 def test_csp_allows_only_what_the_frontend_needs() -> None:
     policy = CONTENT_SECURITY_POLICY
     assert "default-src 'self'" in policy
