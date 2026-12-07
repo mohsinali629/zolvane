@@ -1,0 +1,31 @@
+# Dependabot version updates (Phase 8).
+#
+# Weekly, grouped minor/patch bumps so the dependency-drift class of
+# surprise (see docs/DECISIONS and the Phase 8 notes in
+# PROJECT_STATUS.md) arrives as small, reviewable PRs instead of a
+# silent resolution change at install time. The pip entry covers the
+# runtime dependencies and the dev extra declared in pyproject.toml.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
