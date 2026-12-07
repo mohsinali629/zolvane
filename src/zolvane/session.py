@@ -64,9 +64,15 @@ class UploadedFile:
 class Session:
     """Everything the framework knows about one browser session."""
 
-    def __init__(self, session_id: str, path: str) -> None:
+    def __init__(self, session_id: str, path: str, *, client_host: str | None = None) -> None:
         self.id = session_id
         self.path = path
+        # The direct peer address that created this session, as the
+        # server saw it (Phase 9) — the identity the per-client
+        # session limit counts by. ``None`` for sessions created
+        # without a request context (tests, tools); those are not
+        # counted against any client's limit.
+        self.client_host = client_host
         # User state, exposed to page builders as ``page.state``.
         self.state: dict[str, Any] = {}
         # Current values of input elements, keyed by element id. Values are
@@ -138,6 +144,23 @@ class Session:
         # refuses to start more than the app's
         # ``max_concurrent_streams`` at once.
         self.active_streams: int = 0
+        # Per-session dispatch serialisation (Phase 9): the server
+        # holds this lock around one whole event dispatch and around
+        # a stream's completion render, so two dispatches — from two
+        # WebSocket connections sharing this session id, or a
+        # dispatch racing a stream completion — can never interleave
+        # their handler/render sections. An ``await`` inside an async
+        # handler is a genuine interleaving window on the event loop;
+        # without the lock, a second dispatch could run against
+        # half-mutated state and its render could then be overwritten
+        # by the first dispatch's. The lock is deliberately NOT held
+        # while a stream generator runs (only around its completion
+        # render), so a long stream never freezes the session. The
+        # lock belongs to one loop at a time: the synchronous
+        # ``dispatch_event`` wrapper cannot wait on it from another
+        # thread's loop, so it fails fast when the lock is already
+        # held rather than hanging (see server.dispatch_event).
+        self.lock = asyncio.Lock()
         now = time.monotonic()
         self.created_at = now
         self.last_seen = now
@@ -176,11 +199,11 @@ class SessionStore:
         self._ttl_seconds = ttl_seconds
         self._sessions: dict[str, Session] = {}
 
-    def create(self, path: str) -> Session:
+    def create(self, path: str, *, client_host: str | None = None) -> Session:
         """Create a fresh session for ``path`` with a secure random id."""
         self.prune_expired()
         session_id = secrets.token_urlsafe(32)
-        session = Session(session_id=session_id, path=path)
+        session = Session(session_id=session_id, path=path, client_host=client_host)
         self._sessions[session_id] = session
         return session
 
@@ -220,6 +243,17 @@ class SessionStore:
         """
         self.prune_expired()
         return len(self._sessions)
+
+    def live_count_for_client(self, client_host: str) -> int:
+        """The number of live sessions created by one client (Phase 9).
+
+        Used by the server to enforce the app's
+        ``max_sessions_per_client`` cap, so a single client cannot
+        hold every slot of the global cap. Expired sessions are
+        reaped before counting, exactly as in :meth:`live_count`.
+        """
+        self.prune_expired()
+        return sum(1 for s in self._sessions.values() if s.client_host == client_host)
 
     def __len__(self) -> int:
         return len(self._sessions)
