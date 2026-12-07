@@ -110,11 +110,39 @@ Phase 8 additions (see docs/THREAT_MODEL.md):
 * **API responses are not cacheable.** Responses under ``/api/`` carry
   ``Cache-Control: no-store`` (they embed per-session state); static
   frontend assets are unaffected and stay cacheable.
+
+Phase 9 hardening (see docs/THREAT_MODEL.md):
+
+* **Per-session serialisation.** Each session owns an
+  ``asyncio.Lock``; event dispatch and a stream's completion render
+  hold it, so two connections sharing one session id (or a dispatch
+  racing a stream completion) cannot interleave mutations of the
+  session's registries. The lock is never held while a generator
+  runs — only around the completion render — so a long stream never
+  blocks interaction.
+* **Upload early abort.** Beyond the Content-Length pre-check, the
+  upload body is now counted at the ASGI receive level as it
+  arrives; once it exceeds the largest relevant limit plus the
+  multipart overhead allowance, reading stops and the request is
+  refused with HTTP 413 — a chunked (no Content-Length) oversize
+  body is rejected mid-stream instead of after being consumed.
+* **Bounded queues, capped messages.** SSE subscriber queues and the
+  stream producer queue are bounded (1000 items); a subscriber that
+  does not consume is dropped (its stream ends) rather than blocking
+  publishers or growing without bound. WebSocket messages over
+  1 MiB are refused with an error reply and a 1009 close.
+* **Per-client session cap + HTTP Origin checks.** Session creation
+  is additionally capped per client (the app's
+  ``max_sessions_per_client``, by direct peer address), and the
+  WebSocket handshake's Origin policy now also guards session
+  creation and uploads: a mismatched ``Origin`` gets HTTP 403, a
+  missing one stays allowed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import inspect
 import json
@@ -164,6 +192,58 @@ StreamStarter = Callable[[Session, Callable[[], Any], str], None]
 # (boundaries, part headers, the element_id field) travels in the same
 # body as the file bytes.
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+# Phase 9 bounds for per-session queues and WebSocket messages.
+#
+# * ``_MAX_QUEUED_SSE_EVENTS`` — events buffered for one SSE
+#   subscriber. A subscriber that lets its queue fill (a client that
+#   stopped reading) is dropped by the publisher instead of buffering
+#   without bound; see ``publish`` in :func:`create_app`.
+# * ``_MAX_PENDING_STREAM_ITEMS`` — chunks in flight between a stream
+#   generator's producer thread and its consumer coroutine. The
+#   producer blocks on a semaphore rather than queueing without
+#   bound, so a fast generator cannot outrun the consumer; the queue
+#   itself is sized one larger so the terminal done/error item always
+#   fits behind the last chunk.
+# * ``_MAX_WEBSOCKET_MESSAGE_BYTES`` — one event message is element
+#   ids plus a value; even a large textarea commit is far below
+#   1 MiB. Anything bigger is a broken or hostile client and is
+#   rejected before it is parsed or stored.
+_MAX_QUEUED_SSE_EVENTS = 1000
+_MAX_PENDING_STREAM_ITEMS = 1000
+_MAX_WEBSOCKET_MESSAGE_BYTES = 1_048_576
+
+
+class _BodyTooLargeError(Exception):
+    """The request body crossed the upload endpoint's byte cap mid-stream."""
+
+
+def _receive_with_limit(receive: Receive, limit: int) -> Receive:
+    """Wrap an ASGI receive channel with a cumulative byte cap (Phase 9).
+
+    Each ``http.request`` message's body bytes are counted as they
+    arrive; the moment the running total crosses ``limit``,
+    :class:`_BodyTooLargeError` is raised into the consumer (the
+    multipart form parser) instead of delivering the message — the
+    rest of the body is never read. This is what makes oversize
+    *chunked* uploads (no Content-Length for the pre-check to reject)
+    abort early instead of being consumed in full before the exact
+    post-read check refuses them.
+    """
+    received = 0
+
+    async def limited_receive() -> Message:
+        nonlocal received
+        message: Message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise _BodyTooLargeError(f"request body exceeded {limit} bytes while streaming")
+        return message
+
+    return limited_receive
+
 
 # Content-Security-Policy for every HTTP response (Phase 6). The policy
 # is deliberately the strongest one the built frontend actually works
@@ -560,7 +640,27 @@ async def dispatch_event_async(
     handlers so their ids stay stable, but they are not rendered —
     and a client must not be able to invoke handlers it cannot see,
     since positional ids are guessable.
+
+    Phase 9: the whole dispatch runs under the session's lock (see
+    :class:`zolvane.session.Session`), so dispatches against one
+    session are serialised even across WebSocket connections and
+    against a stream's completion render. Nothing inside the locked
+    section dispatches again (handlers are user callables with no
+    access to dispatch, and ``start_stream`` only *starts* the
+    background task), so the non-reentrant lock cannot deadlock.
     """
+    async with session.lock:
+        return await _dispatch_event_locked(app, session, message, start_stream=start_stream)
+
+
+async def _dispatch_event_locked(
+    app: App,
+    session: Session,
+    message: EventMessage,
+    *,
+    start_stream: StreamStarter | None = None,
+) -> dict[str, Any]:
+    """The body of :func:`dispatch_event_async`, run under the session lock."""
     element_type = session.elements.get(message.element_id)
     if element_type is None:
         raise DispatchError(f"unknown element {message.element_id!r}")
@@ -638,10 +738,27 @@ def dispatch_event(app: App, session: Session, message: EventMessage) -> dict[st
     :class:`DispatchError`. Calling this from inside a running event
     loop also raises :class:`DispatchError`; async callers should use
     :func:`dispatch_event_async` directly.
+
+    If the session's dispatch lock is already held — by an async
+    dispatch running on another thread's event loop — this raises
+    :class:`DispatchError` immediately instead of waiting: an
+    ``asyncio.Lock`` wakeup cannot cross loops, so waiting here could
+    hang forever, even past the holder's release. The check is a
+    fail-fast guard, not a synchronisation primitive: a dispatch that
+    starts on another thread in the instant between the check and the
+    wait can still block, so mixing sync and async dispatch against
+    one session from multiple threads is unsupported either way.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        if session.lock.locked():
+            raise DispatchError(
+                "the session is busy with a dispatch on another thread or "
+                "event loop; dispatch_event() cannot wait on the session "
+                "lock across loops — use dispatch_event_async() from "
+                "async code instead"
+            ) from None
         return asyncio.run(dispatch_event_async(app, session, message))
     raise DispatchError(
         "dispatch_event() cannot be called from a running event loop; "
@@ -709,6 +826,33 @@ def _accepts_file(accept: str | None, filename: str, content_type: str) -> bool:
     return False
 
 
+def _origin_matches_host(origin: str | None, host: str) -> bool:
+    """The shared Origin policy for handshakes and state-creating HTTP.
+
+    Browsers always send an ``Origin`` header on WebSocket handshakes
+    and on POSTs, and a page from another origin must not be able to
+    use the visitor's ambient authority against this server. The rule
+    (Phase 6 for the WebSocket handshake; Phase 9 extended to the
+    HTTP session-creation and upload endpoints):
+
+    * a *missing* Origin (non-browser clients — CLIs, tests, native
+      apps, server-to-server calls) is allowed: those clients have no
+      ambient-authority problem;
+    * a present Origin must have exactly the Host as its authority
+      (compared case-insensitively; the scheme is not compared, the
+      same relaxation the WebSocket check has always applied);
+    * an unparseable Origin (e.g. a malformed IPv6 literal such as
+      ``"http://[::1"``) cannot be verified and counts as a mismatch
+      — a clean refusal, never an exception.
+    """
+    if origin is None:
+        return True
+    try:
+        return urlsplit(origin).netloc.lower() == host.lower()
+    except ValueError:
+        return False
+
+
 def create_app(
     zolvane_app: App,
     *,
@@ -731,9 +875,29 @@ def create_app(
     stream_tasks: set[asyncio.Task[None]] = set()
 
     def publish(session: Session, event: str, data: dict[str, Any]) -> None:
-        """Deliver one SSE event to every live subscriber of ``session``."""
+        """Deliver one SSE event to every live subscriber of ``session``.
+
+        Phase 9: subscriber queues are bounded
+        (``_MAX_QUEUED_SSE_EVENTS``). A subscriber whose queue is
+        full — a client that stopped reading — is dropped: removed
+        from the set, and woken (one queued event is discarded to
+        make room for one more) so its event stream notices it is no
+        longer subscribed and closes promptly instead of at the next
+        keep-alive. Publishers never block on a slow consumer, and
+        no subscriber can buffer events without bound. The dropped
+        client's EventSource reconnects on its own and re-syncs from
+        the session's current tree, so the visible cost of a drop is
+        a reconnect, not lost state.
+        """
         for queue in list(session.sse_queues):
-            queue.put_nowait((event, data))
+            try:
+                queue.put_nowait((event, data))
+            except asyncio.QueueFull:
+                session.sse_queues.discard(queue)
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait((event, data))
 
     async def run_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
         """Run one generator handler, publishing chunks over SSE.
@@ -763,8 +927,39 @@ def create_app(
         flag is honoured at the next chunk boundary.
         """
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue(
+            maxsize=_MAX_PENDING_STREAM_ITEMS + 1
+        )
         stop = threading.Event()
+        # Backpressure (Phase 9): the producer thread acquires one of
+        # ``_MAX_PENDING_STREAM_ITEMS`` slots before handing over each
+        # chunk, and the consumer releases the slot as it takes the
+        # chunk off the queue — so at most that many chunks are ever
+        # in flight, however fast the generator yields and however
+        # slow the consumer is. The queue's own capacity is one
+        # larger, reserving room for the terminal done/error item
+        # behind the last chunk, so ``put_nowait`` in ``_offer`` can
+        # never actually fill it. Blocking happens only in the
+        # producer's own thread — never on the event loop and never
+        # for other sessions — and the acquire polls the stop flag so
+        # a cut-short stream never leaves the thread blocked.
+        slots = threading.Semaphore(_MAX_PENDING_STREAM_ITEMS)
+
+        def _offer(item: tuple[str, str | None]) -> None:
+            """Enqueue one producer item (runs on the event loop)."""
+            try:
+                queue.put_nowait(item)
+            except asyncio.QueueFull:
+                # Unreachable by construction (see the semaphore
+                # above); if it ever happened, a wedged consumer
+                # would be worse than a failed stream: stop the
+                # producer and make room for a terminal error item
+                # so the consumer wakes and ends the stream.
+                stop.set()
+                logger.error("stream queue overflow for session %s; ending the stream", session.id)
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                queue.put_nowait(("error", None))
 
         def produce() -> None:
             try:
@@ -775,12 +970,18 @@ def create_app(
                         raise TypeError(
                             f"stream generators must yield strings, got {type(chunk).__name__}"
                         )
-                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                    while not slots.acquire(timeout=0.05):
+                        if stop.is_set():
+                            return
+                    if stop.is_set():
+                        slots.release()
+                        return
+                    loop.call_soon_threadsafe(_offer, ("chunk", chunk))
             except Exception:
                 logger.exception("stream generator failed for session %s", session.id)
-                loop.call_soon_threadsafe(queue.put_nowait, ("error", None))
+                loop.call_soon_threadsafe(_offer, ("error", None))
             else:
-                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+                loop.call_soon_threadsafe(_offer, ("done", None))
 
         def log_producer_failure(task: asyncio.Task[None]) -> None:
             if not task.cancelled():
@@ -803,6 +1004,9 @@ def create_app(
                 if kind != "chunk" or chunk is None:
                     producer_finished = True
                     break
+                # A chunk item leaves the queue: free its backpressure
+                # slot so the producer may hand over one more (Phase 9).
+                slots.release()
                 previous = session.streams.get(stream_key, "")
                 buffer = previous + chunk
                 if len(buffer) > zolvane_app.max_stream_chars:
@@ -838,11 +1042,19 @@ def create_app(
                 # the error/refresh events on it.
                 producer.add_done_callback(log_producer_failure)
             session.active_streams = max(0, session.active_streams - 1)
-        try:
-            zolvane_app.render(session)
-        except Exception:
-            logger.exception("error re-rendering after stream for session %s", session.id)
-        session.touch()
+        # The completion render is serialised with dispatches
+        # (Phase 9): it rebuilds the session's tree and registries,
+        # so it must not land in the middle of a dispatch's
+        # handler/render section (e.g. while an async handler is
+        # awaited). The lock is taken only here, at completion —
+        # never while the generator runs — so a long stream does not
+        # block the session's interactivity.
+        async with session.lock:
+            try:
+                zolvane_app.render(session)
+            except Exception:
+                logger.exception("error re-rendering after stream for session %s", session.id)
+            session.touch()
         if failure is not None:
             # Failure must be VISIBLE (Phase 4 review fix): subscribers
             # get an `error` event with a generic message (the traceback
@@ -903,6 +1115,12 @@ def create_app(
         return {"type": "tree", "tree": new_tree, "effects": effects}
 
     async def create_session(request: Request) -> Response:
+        # Origin policy (Phase 9): session creation is state-creating
+        # HTTP, so it gets the same check as the WebSocket handshake
+        # (see _origin_matches_host). A mismatched Origin is refused
+        # before anything is created.
+        if not _origin_matches_host(request.headers.get("origin"), request.headers.get("host", "")):
+            return JSONResponse({"error": "origin does not match the host"}, status_code=403)
         try:
             payload: Any = await request.json()
         except Exception:  # empty or non-JSON body -> defaults
@@ -934,7 +1152,23 @@ def create_app(
                 },
                 status_code=503,
             )
-        session = store.create(path)
+        # Per-client cap (Phase 9): the global cap alone lets one
+        # client hold every slot and deny everyone else until its
+        # sessions expire. The client is identified by its direct
+        # peer address as the server sees it — behind a reverse
+        # proxy that is the proxy's address unless the server runs
+        # with --proxy-headers (see docs/THREAT_MODEL.md).
+        client_host = request.client.host if request.client is not None else "unknown"
+        if store.live_count_for_client(client_host) >= zolvane_app.max_sessions_per_client:
+            return JSONResponse(
+                {
+                    "error": "this client has reached its per-client session limit "
+                    f"({zolvane_app.max_sessions_per_client} live sessions); "
+                    "try again later"
+                },
+                status_code=503,
+            )
+        session = store.create(path, client_host=client_host)
         session.protocol = protocol
         try:
             tree = zolvane_app.render(session)
@@ -965,10 +1199,13 @@ def create_app(
         Multipart form data with a ``file`` part and an ``element_id``
         field. The element's spec (recorded at render time) decides the
         size limit (413 when exceeded) and the accept list (400 when
-        the file doesn't match). Size is enforced in two layers: a
-        Content-Length pre-check rejects oversize bodies before they
-        are parsed, and an exact post-read check backstops it (e.g.
-        for chunked bodies). A third check enforces the per-session
+        the file doesn't match). Size is enforced in three layers: a
+        receive-level byte cap aborts the body as it arrives once it
+        crosses the applicable limit (Phase 9 — this is what stops
+        chunked bodies, which carry no Content-Length, from being
+        consumed in full), a Content-Length pre-check rejects oversize
+        bodies before they are parsed, and an exact post-read check
+        backstops both. A further check enforces the per-session
         upload quota (Phase 6): if storing this file would push the
         session's total held upload bytes past the app's
         ``max_upload_bytes_per_session``, the upload is refused with
@@ -980,6 +1217,11 @@ def create_app(
         carries the file metadata that the element's tree value then
         shows.
         """
+        # Origin policy (Phase 9): uploads are state-creating HTTP
+        # and get the same check as session creation and the
+        # WebSocket handshake (see _origin_matches_host).
+        if not _origin_matches_host(request.headers.get("origin"), request.headers.get("host", "")):
+            return JSONResponse({"error": "origin does not match the host"}, status_code=403)
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
@@ -1017,8 +1259,36 @@ def create_app(
                     },
                     status_code=413,
                 )
+        # Size enforcement, layer 0 (Phase 9): cap the body AS IT
+        # ARRIVES. Layer 1 needs a Content-Length; a chunked body has
+        # none, and without this cap the form parser would consume
+        # the entire body (however large) before layer 2's exact
+        # check could refuse it. The receive channel the form parser
+        # consumes is wrapped with a byte counter set to the same
+        # limit layer 1 uses (or, when the session has no upload
+        # element to attribute the body to, the session's total
+        # upload quota — no request body larger than that plus
+        # framing can ever succeed here). Crossing the cap aborts
+        # the parse immediately with 413; the rest of the body is
+        # never read. (`request._receive` is the channel Starlette's
+        # form parser reads from; the wrapper is a fresh Request over
+        # the same scope so headers/query stay identical.)
+        if limits:
+            body_limit = max(limits) + _MULTIPART_OVERHEAD_BYTES
+        else:
+            body_limit = zolvane_app.max_upload_bytes_per_session + _MULTIPART_OVERHEAD_BYTES
+        limited_request = Request(request.scope, _receive_with_limit(request._receive, body_limit))
         try:
-            form = await request.form()
+            form = await limited_request.form()
+        except _BodyTooLargeError:
+            return JSONResponse(
+                {
+                    "error": "request body exceeded "
+                    f"{body_limit} bytes while streaming; the upload limit is "
+                    f"{max(limits) if limits else zolvane_app.max_upload_bytes_per_session} bytes"
+                },
+                status_code=413,
+            )
         except Exception:
             return JSONResponse(
                 {"error": "request body must be multipart form data"}, status_code=400
@@ -1106,7 +1376,9 @@ def create_app(
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
-        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(
+            maxsize=_MAX_QUEUED_SSE_EVENTS
+        )
         session.sse_queues.add(queue)
 
         async def event_stream() -> Any:
@@ -1120,8 +1392,15 @@ def create_app(
                         # only unified with TimeoutError in 3.11. Catching
                         # the asyncio name works on every supported version
                         # (it is an alias of the builtin from 3.11 on).
+                        if queue not in session.sse_queues:
+                            return  # dropped as a slow consumer (Phase 9)
                         yield ": keep-alive\n\n"
                         continue
+                    if queue not in session.sse_queues:
+                        # Dropped by the publisher for falling too far
+                        # behind (Phase 9): end the stream; the client's
+                        # EventSource reconnects and re-syncs.
+                        return
                     yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
             finally:
                 session.sse_queues.discard(queue)
@@ -1140,20 +1419,9 @@ def create_app(
         # and is allowed. The session id remains the real credential —
         # this check is defence in depth, not authentication.
         origin = websocket.headers.get("origin")
-        if origin is not None:
-            host = websocket.headers.get("host", "")
-            try:
-                origin_matches = urlsplit(origin).netloc.lower() == host.lower()
-            except ValueError:
-                # An unparseable Origin (e.g. a malformed IPv6 literal
-                # such as "http://[::1") cannot be verified against the
-                # Host — treat it as a mismatch and close cleanly
-                # rather than letting the exception escape the
-                # handshake (Phase 6 review fix).
-                origin_matches = False
-            if not origin_matches:
-                await websocket.close(code=1008)
-                return
+        if not _origin_matches_host(origin, websocket.headers.get("host", "")):
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         session = store.get(session_id)
         if session is None:
@@ -1163,6 +1431,23 @@ def create_app(
         try:
             while True:
                 raw = await websocket.receive_text()
+                # Message size cap (Phase 9): one event message is
+                # element ids plus a value — even a large textarea
+                # commit is far below the cap — so anything bigger is
+                # a broken or hostile client. It is refused before
+                # parsing or storing anything: the usual error reply,
+                # then a close with 1009 ("message too big"), the
+                # protocol's own code for this condition.
+                if len(raw.encode("utf-8")) > _MAX_WEBSOCKET_MESSAGE_BYTES:
+                    await websocket.send_json(
+                        {
+                            "type": "error",
+                            "message": "message exceeds the maximum size of "
+                            f"{_MAX_WEBSOCKET_MESSAGE_BYTES} bytes",
+                        }
+                    )
+                    await websocket.close(code=1009)
+                    return
                 # Re-validate the session on every message: it may have
                 # expired (and been pruned) while this connection sat idle.
                 # An expired session must never dispatch another event.
