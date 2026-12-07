@@ -50,8 +50,10 @@ class AppLoadError(Exception):
 def load_app(file_path: str | Path) -> App:
     """Import ``file_path`` as a module and return its ``App`` instance.
 
-    The module-level attribute ``app`` is preferred; otherwise the first
-    ``App`` instance in the module namespace is used. Raises
+    The module-level attribute ``app`` is preferred; otherwise the
+    module must define exactly one ``App`` instance (under any names)
+    — more than one is ambiguous and fails loudly rather than serving
+    whichever happened to be defined first (Phase 9). Raises
     :class:`AppLoadError` with a clear message on any failure.
     """
     path = Path(file_path)
@@ -66,13 +68,23 @@ def load_app(file_path: str | Path) -> App:
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
+        # Remove the half-initialised module (Phase 9): leaving it in
+        # sys.modules would poison later imports — and --reload
+        # retries — with the broken state instead of re-executing
+        # the (possibly fixed) file.
+        sys.modules.pop(module_name, None)
         raise AppLoadError(f"failed to import {path}: {exc}") from exc
     candidate = getattr(module, "app", None)
     if isinstance(candidate, App):
         return candidate
-    for value in vars(module).values():
-        if isinstance(value, App):
-            return value
+    instances = {id(value): value for value in vars(module).values() if isinstance(value, App)}
+    if len(instances) == 1:
+        return next(iter(instances.values()))
+    if len(instances) > 1:
+        raise AppLoadError(
+            f"multiple zolvane.App instances found in {path} and none is named `app`; "
+            "rename the one to serve to `app` (or keep only one App per file)"
+        )
     raise AppLoadError(
         f"no zolvane.App instance found in {path} (expected a module-level `app = ui.App(...)`)"
     )
