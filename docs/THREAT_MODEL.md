@@ -1,6 +1,6 @@
 # Zolvane Threat Model
 
-_Last updated: 2026-12-04 (Phase 6). Companion to ADR 0009 and the
+_Last updated: 2026-12-07 (Phase 8). Companion to ADR 0009 and the
 "Security posture" section of docs/ARCHITECTURE.md. This document is
 deliberately plain about what Zolvane does **not** protect against —
 a threat model that claims everything is handled helps no one._
@@ -94,6 +94,7 @@ Consequences, stated plainly:
 | Resource exhaustion by unauthenticated clients | Session-creation cap (503), per-element upload size + per-session upload quota (413), stream buffer cap + per-session stream concurrency cap, toast queue cap (Phase 6/4/3) | No request *rate* limiting: a client can churn create/expire cycles or fire cheap events rapidly. Deployer rate limiting is required for hostile environments (below). |
 | Memory growth via long-lived idle sessions | 30-minute idle expiry; SSE keep-alives no longer count as activity (Phase 6) | A client sending one real event every <30 min can keep a session alive indefinitely — bounded by the session cap. |
 | Malformed/hostile protocol messages | Field-by-field validation; unknown elements/events rejected; invalid change values rejected without touching stored state; handler exceptions answered with a generic error, traceback logged server-side only | Builder/handler bugs can still make a session unusable (its own session only). |
+| Invoking handlers for elements the client cannot see | Elements inside a closed modal or an inactive tab are sink-built — their handlers are registered (so positional ids stay stable) but the elements are not rendered. Dispatch rejects any element id that is not present in the session's current rendered tree (Phase 8), so a crafted client cannot invoke a hidden handler even if it guesses the (positional, predictable) id | The session's *own* rendered handlers remain invocable by whoever holds the session id — that is the bearer model above, not a separate gap. |
 | Malicious uploads | Per-element size cap enforced pre-parse (Content-Length) and post-read; per-session quota; bytes held in memory only, never written to a path by the framework; `accept=` is documented as a *hint-level* check | **Content is not inspected.** A file that passes the size/accept checks can contain anything. Authors must validate content before trusting it (see below). `UploadedFile.name` is attacker-controlled — never use it as a filesystem path unsanitised. |
 | Error/message information disclosure | Client-visible errors are generic; stream failures publish a generic message; no version/stack data in responses; `/health` returns only `{"status": "ok"}` | Error *text* for validation problems (unknown element, bad value) is descriptive by design — it reveals protocol details, not data. |
 | Clickjacking | CSP `frame-ancestors 'self'` | Same-origin embedding is deliberately allowed. |
@@ -135,12 +136,6 @@ Kept in sync with PROJECT_STATUS.md "Known limitations":
 
 - Sessions are bearer capabilities (above) — the model's central
   trade-off, accepted for v1 and documented rather than hidden.
-- Elements inside a *closed* modal (or an inactive tab) are
-  sink-built: their handlers are registered even though the elements
-  are not in the tree. A client that somehow learned such an element
-  id could dispatch to it. The ids are not exposed while closed, and
-  the handlers are the session's own, but the registry does not yet
-  distinguish rendered from sink-built elements.
 - Generator streams cannot be force-cancelled: the buffer cap stops
   *accumulation*, and a cooperative generator stops at its next
   yield, but a generator stuck in one long computation runs that
