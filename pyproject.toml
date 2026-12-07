@@ -26,9 +26,8 @@ classifiers = [
     "Topic :: Software Development :: User Interfaces",
 ]
 dependencies = [
-    "starlette>=0.37",
+    "starlette>=0.37,<2",
     "uvicorn[standard]>=0.30",
-    "pydantic>=2.6",
     "python-multipart>=0.0.9",
 ]
 
@@ -87,4 +86,8 @@ packages = ["zolvane"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Pin the fixture loop scope explicitly (Phase 8): pytest-asyncio
+# warns that the unset default will change; "function" is the scope
+# the suite was written against.
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-q"
