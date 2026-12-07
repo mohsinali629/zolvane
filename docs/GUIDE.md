@@ -192,7 +192,8 @@ event fires:
 | ----- | ------- |
 | `text_input`, `number_input` | On blur or Enter — never per keystroke |
 | `textarea` | On blur (Enter inserts a newline) |
-| `select`, `checkbox`, `slider` | Immediately when the value changes |
+| `select`, `checkbox` | Immediately when the value changes |
+| `slider` | As it moves, coalesced (Phase 9: at most one event per 100 ms during a drag; the final value is sent on release) |
 
 Wire values are strings; the server coerces and validates them
 against the element's recorded spec before storing (numbers parse to
@@ -402,7 +403,10 @@ buffer** for the stream key and published over SSE, so the full text
 is part of every render and survives reconnects. When the generator
 finishes, the page re-renders. If it raises, an error event is
 published and shown in the page's error banner — a partial buffer
-never silently looks like a finished stream. Note the current
+never silently looks like a finished stream. One exception: a
+subscriber dropped for falling behind (its SSE queue filled up)
+also misses a stream's terminal error event, and on reconnect it
+re-syncs to the partial buffer without the error banner. Note the current
 limits: buffers accumulate per key for the session's life (there is
 no clear/reset API yet — examples that need a fresh region per
 exchange use a fresh key per exchange), and a second click appends
@@ -451,7 +455,10 @@ systemd, and a Docker example — is covered in
 - **Resource caps.** Session creation is unauthenticated, so `App`
   carries server-enforced limits with generous defaults:
   `max_sessions=1000` (creation beyond the cap → HTTP 503),
-  `max_upload_bytes_per_session=50_000_000`,
+  `max_sessions_per_client=100` (one client's share of live
+  sessions, also → HTTP 503; the client is the direct peer address,
+  so behind a reverse proxy use `--proxy-headers` for per-visitor
+  counting), `max_upload_bytes_per_session=50_000_000`,
   `max_stream_chars=1_000_000`, `max_concurrent_streams=4`. Tune
   them in the `App(...)` constructor. They bound resource use; they
   are **not** a substitute for authentication and rate limiting in
