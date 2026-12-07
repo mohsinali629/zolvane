@@ -45,8 +45,10 @@ coroutine function (awaited), or — for `button` only, with
 
 **Commit semantics** for inputs: a *change* event stores the new
 value, re-renders, runs `on_change`, re-renders again, and replies.
-Text-like inputs commit on blur/Enter; `select`, `checkbox` and
-`slider` commit immediately. See the table in
+Text-like inputs commit on blur/Enter; `select` and `checkbox`
+commit immediately; `slider` commits during a drag are coalesced
+by the frontend (Phase 9: at most one event per 100 ms, with the
+final value flushed on release). See the table in
 [GUIDE.md](GUIDE.md#inputs-and-the-return-value-model).
 
 ---
@@ -70,6 +72,7 @@ App(
     theme: str = "system",
     *,
     max_sessions: int = 1000,
+    max_sessions_per_client: int = 100,
     max_upload_bytes_per_session: int = 50_000_000,
     max_stream_chars: int = 1_000_000,
     max_concurrent_streams: int = 4,
@@ -86,6 +89,12 @@ Parameters:
 - `max_sessions` — maximum number of simultaneously live sessions.
   Session creation beyond the cap is refused with HTTP 503; expired
   sessions are reaped before counting.
+- `max_sessions_per_client` — maximum number of simultaneously live
+  sessions created by one client (Phase 9), identified by its direct
+  peer address as the server sees it; creation beyond the cap is
+  refused with HTTP 503, so one client cannot fill the global cap
+  and deny everyone else. Behind a reverse proxy the peer is the
+  proxy unless the server runs with `--proxy-headers`.
 - `max_upload_bytes_per_session` — total bytes one session may hold
   across all its uploaded files; an upload that would cross the cap
   is refused with HTTP 413 (replacing a file frees its old bytes).
@@ -96,11 +105,11 @@ Parameters:
   once in one session; starting another is refused with an SSE
   `error` event.
 
-All four limits must be positive ints (bools are rejected); invalid
+All five limits must be positive ints (bools are rejected); invalid
 values raise `ValueError` at construction. The limits are also
 readable as attributes: `app.title`, `app.theme`, `app.max_sessions`,
-`app.max_upload_bytes_per_session`, `app.max_stream_chars`,
-`app.max_concurrent_streams`.
+`app.max_sessions_per_client`, `app.max_upload_bytes_per_session`,
+`app.max_stream_chars`, `app.max_concurrent_streams`.
 
 ### Methods
 
@@ -377,9 +386,10 @@ Changes commit **immediately** when the box is toggled.
 
 Add a range slider and return its current value as a number.
 `max` must be greater than `min` (else `ValueError`); `value`
-defaults to `min` and is clamped into range. Changes commit
-**immediately** as the slider moves; the server clamps committed
-values into `[min, max]`.
+defaults to `min` and is clamped into range. Changes commit as the
+slider moves — coalesced by the frontend during a drag (Phase 9:
+at most one event per 100 ms, the final value flushed on release);
+the server clamps committed values into `[min, max]`.
 
 #### `page.file_upload(label, accept=None, max_bytes=5_000_000, on_change=None, *, key=None, classes=None, style=None)`
 
