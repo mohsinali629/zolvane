@@ -354,7 +354,7 @@ describe("Phase 4 renderer", () => {
       type: "page",
       children: [{ type: "button", id: "el-0", props: { label: "Save" } }],
     };
-    const dom = renderTree(tree, send, { busyId: "el-0" });
+    const dom = renderTree(tree, send, { busyIds: new Set(["el-0"]) });
     const button = dom.querySelector("button");
     expect(button?.disabled).toBe(true);
     expect(button?.getAttribute("aria-busy")).toBe("true");
