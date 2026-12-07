@@ -119,6 +119,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Phase 8 confirmed-fix batch** (the five bugs confirmed by the
+  external expert panel review of 2026-12-07, each independently
+  reproduced before fixing):
+  - **Hidden handlers were dispatchable (High):** elements built
+    into a sink — children of a *closed* modal, content of an
+    *inactive* tab — registered handlers even though they never
+    reach the rendered tree, and dispatch only checked the registry,
+    so a client that guessed a (positional, predictable) element id
+    could invoke a handler it could not see. Dispatch now rejects
+    any element id not present in the session's current rendered
+    tree (`element ... is not in the current tree`). Id consumption
+    is unchanged: a closed modal still consumes its positional id,
+    so toggling still never shifts ids. `docs/THREAT_MODEL.md`
+    updated: the gap moved from "Known limitations" to the
+    mitigations table. The same rule was then extended to form
+    submits (found by the independent static review, confirmed by
+    probe during verification): a submit's `values` payload could
+    still write — and validate — a form field built into a sink,
+    because fields register with their form even when not rendered.
+    `_dispatch_submit` now only stores and validates fields present
+    in the rendered tree; payload values for hidden fields are
+    silently ignored (consistent with how unknown, disabled and
+    file-upload fields were already treated), and a hidden field's
+    validator can no longer block a legitimate submit.
+  - **IPv6 port check always reported "in use":** the CLI's
+    `_port_in_use()` always opened an `AF_INET` socket, so binding
+    an IPv6 host (`::`, `::1`) raised `OSError` for the
+    address-family mismatch and was misreported as a busy port.
+    The socket family is now chosen from the host.
+  - **`table()`/`dataframe()` silently dropped data:** the header
+    came from the first dict row's keys only, so a key appearing
+    first in a later row vanished (value included). The header is
+    now the union of all rows' keys in first-seen order; explicit
+    `columns` still win, and missing keys still render as the same
+    empty cells as before.
+  - **Dataframe `None` ordering flipped with direction:** `None`
+    sorted last ascending but first descending. Rows whose
+    sort-column value is `None` now stay last in both directions,
+    in their original relative order.
+  - **Hygiene:** the unused `pydantic` dependency is removed (it
+    was declared but never imported); Starlette is capped
+    (`>=0.37,<2`) so a future major cannot arrive by silent drift;
+    the pytest-asyncio fixture loop scope is pinned explicitly
+    (`asyncio_default_fixture_loop_scope = "function"`), silencing
+    its deprecation warning; API responses (`/api/*`) now carry
+    `Cache-Control: no-store` — static frontend assets are
+    unaffected and stay cacheable; Dependabot is configured
+    (`.github/dependabot.yml`: weekly pip, npm and github-actions
+    updates).
 - **SSE keep-alive broken on Python 3.10** (found by the first full
   CI run, 2026-12-05): the events endpoint caught the builtin
   `TimeoutError` around `asyncio.wait_for`, but on Python 3.10
