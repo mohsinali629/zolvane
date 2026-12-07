@@ -265,6 +265,7 @@ class Page:
         classes: str | None = None,
         style: dict[str, Any] | None = None,
         validate: Validator | None = None,
+        sanitize: Callable[[Any], Any] | None = None,
     ) -> Any:
         """Shared plumbing for every input element.
 
@@ -278,9 +279,25 @@ class Page:
         block registers itself as a field of that form; and a current
         validation error for this element is attached as the node's
         ``error`` prop.
+
+        Phase 9: ``sanitize`` is an optional ``stored -> cleaned``
+        callable applied to the stored value before use (currently
+        only :meth:`select` passes one, to reset a value that fell
+        out of its options). When it changes a value that is actually
+        stored, the cleaned value is written back, so the reset is
+        permanent rather than re-derived on every render. Working
+        here — on the element's real allocated id, after allocation —
+        replaced ``select``'s old pre-read through a duplicated id
+        derivation (``_peek_id``), which could silently disagree with
+        the id the element actually got.
         """
         element_id = self._element_id(key)
         current = self._session.inputs.get(element_id, default)
+        if sanitize is not None:
+            cleaned = sanitize(current)
+            if cleaned != current and element_id in self._session.inputs:
+                self._session.inputs[element_id] = cleaned
+            current = cleaned
         props: dict[str, Any] = {"label": label, "value": current, **extra_props}
         error = self._session.form_errors.get(element_id)
         if error is not None:
@@ -782,6 +799,15 @@ class Page:
         ``value`` defaults to the first option. Changes commit
         **immediately** when the user picks an option. The server rejects
         values that are not in ``options``.
+
+        If the options change between renders so the stored value is
+        no longer among them, the select falls back to the default —
+        and the fallback is written back to the session, so it is
+        permanent (the old value does not resurrect if the original
+        options return). Phase 9: the reset runs through
+        ``_add_input``'s ``sanitize`` hook on the element's real id;
+        it used to pre-read the value through a duplicated id
+        derivation before the element existed.
         """
         if not options:
             raise ValueError("select options must be a non-empty list")
@@ -790,14 +816,10 @@ class Page:
         default = value if value is not None else options[0]
         if default not in options:
             raise ValueError(f"select value {default!r} is not one of the options")
-        current = self._session.inputs.get(self._peek_id(key), default)
-        if current not in options:
-            current = default
-            self._session.inputs[self._peek_id(key)] = current
         result = self._add_input(
             "select",
             label,
-            current,
+            default,
             on_change,
             {"options": list(options)},
             {"options": list(options)},
@@ -805,6 +827,7 @@ class Page:
             classes=classes,
             style=style,
             validate=validate,
+            sanitize=lambda stored: stored if stored in options else default,
         )
         return str(result)
 
@@ -849,8 +872,10 @@ class Page:
     ) -> float:
         """Add a range slider and return its current value.
 
-        Changes commit **immediately** as the slider moves. The server
-        clamps committed values into ``[min, max]``.
+        Changes commit as the slider moves (the frontend coalesces
+        them during a drag — at most one event per 100 ms, with the
+        final value flushed on release; Phase 9). The server clamps
+        committed values into ``[min, max]``.
         """
         if max <= min:
             raise ValueError(f"slider max must be greater than min: {min!r}..{max!r}")
@@ -877,8 +902,14 @@ class Page:
     def _peek_id(self, key: str | None) -> str:
         """The id the *next* element will get, without consuming it.
 
-        Used by :meth:`select` to look up the stored value before adding
-        the node (its default depends on the stored value's validity).
+        Used by :meth:`dataframe`, whose sort/page state is keyed by
+        its element id and must be read before the node is built (the
+        node's props depend on that state). This is a pure derivation
+        — it reads no session input state and mutates nothing; the
+        element is added immediately afterwards and receives exactly
+        this id. (:meth:`select` used to pre-read through here too;
+        Phase 9 moved its reset into ``_add_input``'s sanitize hook,
+        which works on the real allocated id.)
         """
         if key is not None:
             return f"key-{key}"
@@ -1420,6 +1451,7 @@ class App:
         theme: str = "system",
         *,
         max_sessions: int = 1000,
+        max_sessions_per_client: int = 100,
         max_upload_bytes_per_session: int = 50_000_000,
         max_stream_chars: int = 1_000_000,
         max_concurrent_streams: int = 4,
@@ -1435,6 +1467,17 @@ class App:
         * ``max_sessions`` — maximum number of simultaneously live
           sessions; creation beyond the cap is refused with HTTP 503
           (expired sessions are reaped before counting).
+        * ``max_sessions_per_client`` — maximum number of
+          simultaneously live sessions created by one client (Phase
+          9), identified by its direct peer address as the server
+          sees it; creation beyond it is refused with HTTP 503, so
+          one client cannot fill the global cap and deny everyone
+          else. The default (100) is a tenth of the default global
+          cap: far above what one browser needs, low enough to keep
+          the global pool fair. Behind a reverse proxy, the peer is
+          the proxy unless the server runs with ``--proxy-headers``
+          (uvicorn then derives the peer from ``X-Forwarded-For``) —
+          see docs/THREAT_MODEL.md.
         * ``max_upload_bytes_per_session`` — total bytes one session
           may hold across all its uploaded files; an upload that would
           cross the cap is refused with HTTP 413.
@@ -1450,6 +1493,9 @@ class App:
         self.title = title
         self.theme = theme
         self.max_sessions = _positive_limit("max_sessions", max_sessions)
+        self.max_sessions_per_client = _positive_limit(
+            "max_sessions_per_client", max_sessions_per_client
+        )
         self.max_upload_bytes_per_session = _positive_limit(
             "max_upload_bytes_per_session", max_upload_bytes_per_session
         )
