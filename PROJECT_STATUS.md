@@ -1,37 +1,53 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-07 (Phase 8)_
+_Last updated: 2026-12-08 (Phase 9)_
 
 ## Current phase
 
-**Phase 8 — Confirmed-fix batch: built and verified locally**
-(2026-12-07). An external expert panel review (2026-12-07, score
-7.5/10) reported five confirmed bugs; all five were independently
-reproduced against this tree before any fix, and Phase 8 fixes
-exactly those five plus a small hygiene batch: (1) dispatch now
-rejects element ids that are registered but not present in the
-session's rendered tree — the panel's one High, since children of a
-closed modal / inactive tab were invocable by id-guessing — and the
-same rule now covers form-submit payloads (a sink-built form field
-could otherwise be written and validated by a crafted submit;
-found in review, confirmed by probe, fixed in the verification
-round); (2) the
-CLI port check now picks the socket family from the host (IPv6
-hosts always reported "in use"); (3) table/dataframe headers are
-the union of dict-row keys (later-row keys were silently dropped);
-(4) dataframe `None` rows stay last in both sort directions; (5)
-hygiene — unused `pydantic` removed, Starlette capped `<2`,
-pytest-asyncio loop scope pinned, `Cache-Control: no-store` on
-`/api/` responses, Dependabot configured. The frozen v1 API is
-untouched. Verification: **246 passed, 6 skipped** on both Python
-3.12 and CPython 3.10.22; ruff/format/mypy strict clean; wheel
-built (134,329 B). Remaining open items, unchanged and stated
-plainly: a real-browser end-to-end run is **still not possible**
-(no browser in the development environment); the Dockerfile is
-**still unverified** (no Docker); pushing Phase 8 to GitHub is a
-separate step pending the maintainer's go-ahead. The beta release
-is now Phase 11 in the post-review plan and requires the
-maintainer's explicit authorisation.
+**Phase 9 — Hardening batch: built and verified locally**
+(2026-12-08). The expert panel's remaining findings were
+*static-only* (code reading, no exploits), so every item was
+addressed test-first: a failing test or probe against the pre-fix
+code first, then the fix. Delivered: (1) a per-session
+`asyncio.Lock` serialising dispatch and stream-completion renders
+(pre-fix probe: two concurrent dispatches on one session ran their
+handler bodies interleaved, `['enter', 'enter', 'exit', 'exit']`);
+(2) upload early abort at the ASGI receive level (pre-fix: a
+chunked oversize body was consumed in full — all 61 drip-fed
+chunks — before the 413); (3) bounded SSE/stream queues (1000;
+a non-consuming subscriber is dropped, publishers never block) and
+a 1 MiB WebSocket message cap (error reply + 1009 close); (4) a
+per-client session cap — new `App(max_sessions_per_client=100)`,
+503 beyond it — and the WebSocket Origin policy extended to
+session creation and uploads (mismatched `Origin` → 403, missing
+stays allowed, malformed rejected cleanly); (5) four frontend
+fixes — path-aware session restore (a stored id is only restored
+on the path that created it), slider send coalescing (≤1 event per
+100 ms during a drag, final value flushed once on release),
+FIFO-matched busy-id set for concurrent sends, and the modal
+focus-trap effect keyed on the modal's stable id (re-renders no
+longer reshuffle the open-modal stack); (6) CLI loader hygiene
+(failed imports no longer leave a half-initialised module in
+`sys.modules`; multiple distinct `App` instances with none named
+`app` fail loudly) and the `select()` stale-value reset moved onto
+`_add_input`'s sanitize hook (no behaviour change; pinned by
+regression tests). The frozen v1 API is untouched (one additive
+`App` keyword). Verification: **272 passed, 6 skipped** on both
+Python 3.12 and CPython 3.10.22; packaging tests 6 passed; vitest
+49 passed; ruff/format/mypy strict clean; wheel built
+(140,621 B). The independent review's one Should-fix (S1) was
+then fixed: the synchronous `dispatch_event` wrapper hung forever
+when the session lock was held by a dispatch on another thread's
+event loop (an `asyncio.Lock` wakeup cannot cross loops); it now
+fails fast with `DispatchError`, with a regression test —
+**273 passed, 6 skipped** on both Pythons after the fix.
+Remaining open items, unchanged and stated plainly: a
+real-browser end-to-end run is **still not possible** (no browser
+in the development environment); the Dockerfile is **still
+unverified** (no Docker); pushing Phase 9 to GitHub is a separate
+step pending the maintainer's go-ahead. The beta release is
+Phase 11 in the post-review plan and requires the maintainer's
+explicit authorisation.
 
 ## Completed milestones
 
@@ -564,23 +580,86 @@ maintainer's explicit authorisation.
     packaging, build, lint/typecheck — and its own probes,
     including live-server counter and gallery modal flows.
 
+- **Phase 9 hardening batch (2026-12-08)** — the panel review's
+  static-only findings, each addressed test-first (failing test
+  against the pre-fix code, then the fix):
+  - **Per-session lock:** `Session.lock` (`asyncio.Lock`);
+    `dispatch_event_async` and `run_stream`'s completion render
+    hold it. Pre-fix probe: two concurrent dispatches on one
+    session interleaved (`['enter', 'enter', 'exit', 'exit']`);
+    post-fix strictly serial. The lock is never held while a
+    generator runs (only around the completion render), and the
+    upload/create render sections needed no lock (no `await`
+    inside their mutation sections — recorded in code comments).
+  - **Upload early abort:** the body is counted at the ASGI
+    receive level (`_receive_with_limit`); crossing the cap raises
+    into the form parser and the request is refused 413 without
+    consuming the rest. Pre-fix drip-feed evidence: all 61 chunks
+    of a 120 KB chunked body were pulled before the 413; post-fix
+    the 413 arrives mid-body.
+  - **Bounded queues + WS cap:** SSE subscriber queues and the
+    stream producer queue bounded at 1000 (producer additionally
+    backpressured by a semaphore; a non-consuming SSE subscriber
+    is dropped and its stream ends so the client re-syncs);
+    WebSocket messages over 1 MiB get an error reply + 1009
+    close. A 5,000-chunk stream still arrives complete and in
+    order.
+  - **Per-client cap + HTTP Origin:** `App(max_sessions_per_client
+    =100)` enforced in `create_session` by direct peer address
+    (503, "per-client" message; expired sessions reap first);
+    `_origin_matches_host` shared by the WS handshake, session
+    creation and uploads (mismatch → 403, missing → allowed,
+    malformed → clean 403).
+  - **Frontend:** path-aware restore (`zv-session-path` stored
+    alongside the id); slider coalescing (draft state + ≤1 send
+    per 100 ms + release flush, final value exactly once);
+    busy ids as a FIFO-matched set (a reply ends only the oldest
+    outstanding send; socket close clears all); modal trap effect
+    keyed on `[nodeId, send]` so re-renders can't reshuffle the
+    open-modal stack.
+  - **CLI + select:** `load_app` removes a failed module from
+    `sys.modules` and fails loudly on multiple distinct `App`
+    instances (same instance under two names still counts as one;
+    `app` attribute still wins); `select()`'s stale-value reset
+    moved to `_add_input`'s `sanitize` hook on the real allocated
+    id — `_peek_id` remains only for `dataframe`'s read-only state
+    keying. Behaviour pinned by regression tests (persistence,
+    keyed conditional insertion, reset permanence).
+  - **Tests:** 26 new Python tests — `tests/unit/
+    test_phase9_concurrency.py` (4), `tests/integration/
+    test_phase9_hardening.py` (15), `tests/unit/test_cli_load.py`
+    (+4), `tests/unit/test_phase9_select.py` (3) — and 5 new
+    vitest cases in `frontend/src/phase9.test.tsx` (restore ×2,
+    busy set, slider, modal stack).
+  - **Review fix S1 (post-review):** the synchronous
+    `dispatch_event` wrapper hung forever if the session lock was
+    held on another thread's event loop (reproduced with a probe:
+    the call never returned, even after the holder released). The
+    wrapper now checks `session.lock.locked()` and raises
+    `DispatchError` immediately in that case; the constraint is
+    documented in its docstring and at the `Session.lock`
+    definition. Regression test added to
+    `test_phase9_concurrency.py` (now 5 tests); totals after the
+    fix: **273 passed, 6 skipped** on both Python 3.12 and
+    CPython 3.10.22.
+
 ## Test status
 
-Verified locally on 2026-12-07 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-08 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **246 passed, 6 skipped** (230 through Phase 7 + 16 Phase 8 tests; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
+| Python tests | `pytest` | ✅ **273 passed, 6 skipped** (246 through Phase 8 + 26 Phase 9 tests + 1 Phase 9 review-fix test; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
 | Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
 | Build | `python -m build` | ✅ wheel + sdist built (`zolvane-0.1.0.dev0-py3-none-any.whl`, `.tar.gz`) |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
-| Frontend tests | `npx vitest run` | ✅ **44 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11) |
+| Frontend tests | `npx vitest run` | ✅ **49 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11 + Phase 9 5) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 134,329 B + sdist ≈268.4 kB (the sdist byte count drifts a few bytes between builds in the gzip layer, so it is quoted approximately — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
+| Wheel build | `python -m build` | ✅ wheel 140,621 B + sdist 288,544 B (the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
@@ -750,9 +829,11 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   that session (its state, inputs and handlers); there is no additional
   authentication in v1. Session creation is unauthenticated but
   **capped** (Phase 6: `max_sessions`, default 1000 → 503 beyond the
-  cap); there is still no request *rate* limiting in the framework, and
-  the cap counts sessions process-wide, not per client — one hostile
-  client can fill it until sessions expire. Production deployments
+  cap; Phase 9: `max_sessions_per_client`, default 100, so one client
+  can no longer fill the global cap — client identity is the direct
+  peer address, which behind a reverse proxy is the proxy's address
+  unless the server runs with `--proxy-headers`); there is still no
+  request *rate* limiting in the framework. Production deployments
   still need their own auth and rate limiting in front (see
   docs/THREAT_MODEL.md and docs/ARCHITECTURE.md, "Security posture").
 - **Docker is unverified:** the multi-stage `Dockerfile` and
@@ -766,9 +847,11 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   still serves the explanatory placeholder page at `/` (the API
   still works) until `npm run build` is run in `frontend/`.
 - Text-like inputs (`text_input`, `number_input`) commit `change` on
-  blur/Enter, `textarea` on blur only; `select`/`checkbox`/`slider`
-  commit immediately. A slider drag therefore produces one event (and
-  one full re-render) per change notification from the browser.
+  blur/Enter, `textarea` on blur only; `select`/`checkbox` commit
+  immediately. Slider commits are coalesced by the frontend since
+  Phase 9 (at most one event per 100 ms during a drag, the final
+  value flushed on release) — each delivered event still costs one
+  full re-render server-side.
 - **Positional element identity remains the default**: ids are call-order
   indices, so conditional elements can shift an interactive element's id
   (and the value/handlers bound to it). `key=` (Phase 3) is the remedy —
@@ -815,12 +898,14 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Push Phase 8 to `mohsinali629/zolvane` (separate step, maintainer's
+1. Push Phase 9 to `mohsinali629/zolvane` (separate step, maintainer's
    go-ahead).
 2. **Owner follow-up (Phase 8):** add a pip-audit job to
    `.github/workflows/ci.yml` manually — the connector cannot push
-   workflow files. Dependabot (`.github/dependabot.yml`, Phase 8)
-   already covers version-update PRs for pip, npm and Actions.
+   workflow files (a prepared `ci.yml` with the `security` job was
+   handed over on 2026-12-07). Dependabot (`.github/dependabot.yml`,
+   Phase 8) already covers version-update PRs for pip, npm and
+   Actions.
 3. Browser E2E test once a browser/Playwright is available (also closes
    the visual both-themes / responsive-layout verification honestly,
    and would let the CSP be verified by a real browser executing the
