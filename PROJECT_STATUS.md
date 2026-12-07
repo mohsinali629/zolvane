@@ -1,26 +1,37 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-05 (Phase 7)_
+_Last updated: 2026-12-07 (Phase 8)_
 
 ## Current phase
 
-**Phase 7 — Documentation & examples: built and verified locally**
-(2026-12-05). The user guide (`docs/GUIDE.md`), the complete API
-reference (`docs/API.md`), two step-by-step tutorials
-(`docs/TUTORIALS.md`), a docs index (`docs/README.md`) and four new
-examples (`dashboard.py`, `ai_chat.py`, `admin.py`, `education.py`)
-are written, and the README/example gallery reflect Phases 2–7
-reality. Documentation accuracy is enforced by tests (ADR 0010):
-API completeness is introspected from the package, every Python
-block in the guide/tutorials compiles (and executes when it builds
-an app), and every example is smoke-tested. No framework code
-changed — the frozen v1 API is untouched, and all Phase 1–6 tests
-keep passing. Remaining open items, unchanged and stated plainly: a
-real-browser end-to-end run is **still not possible** (no browser in
-the development environment); the Dockerfile is **still
-unverified** (no Docker); and pushing Phase 7 to GitHub is a
-separate step pending the maintainer's go-ahead. Phase 8 (beta
-release) requires the maintainer's explicit authorisation.
+**Phase 8 — Confirmed-fix batch: built and verified locally**
+(2026-12-07). An external expert panel review (2026-12-07, score
+7.5/10) reported five confirmed bugs; all five were independently
+reproduced against this tree before any fix, and Phase 8 fixes
+exactly those five plus a small hygiene batch: (1) dispatch now
+rejects element ids that are registered but not present in the
+session's rendered tree — the panel's one High, since children of a
+closed modal / inactive tab were invocable by id-guessing — and the
+same rule now covers form-submit payloads (a sink-built form field
+could otherwise be written and validated by a crafted submit;
+found in review, confirmed by probe, fixed in the verification
+round); (2) the
+CLI port check now picks the socket family from the host (IPv6
+hosts always reported "in use"); (3) table/dataframe headers are
+the union of dict-row keys (later-row keys were silently dropped);
+(4) dataframe `None` rows stay last in both sort directions; (5)
+hygiene — unused `pydantic` removed, Starlette capped `<2`,
+pytest-asyncio loop scope pinned, `Cache-Control: no-store` on
+`/api/` responses, Dependabot configured. The frozen v1 API is
+untouched. Verification: **246 passed, 6 skipped** on both Python
+3.12 and CPython 3.10.22; ruff/format/mypy strict clean; wheel
+built (134,329 B). Remaining open items, unchanged and stated
+plainly: a real-browser end-to-end run is **still not possible**
+(no browser in the development environment); the Dockerfile is
+**still unverified** (no Docker); pushing Phase 8 to GitHub is a
+separate step pending the maintainer's go-ahead. The beta release
+is now Phase 11 in the post-review plan and requires the
+maintainer's explicit authorisation.
 
 ## Completed milestones
 
@@ -481,14 +492,85 @@ release) requires the maintainer's explicit authorisation.
     few bytes between builds, so the test-status table quotes it as
     ≈256.4 kB after this fix round; the wheel figure there is
     exact).
+- **Phase 8 confirmed-fix batch (2026-12-07)** — the five bugs
+  confirmed by the external expert panel review, each independently
+  reproduced against this tree first (probe: a page whose tree
+  contains only `el-0`, dispatching the closed modal's button
+  `el-2` over direct dispatch executed its handler):
+  - **Fix 1 (High) — dispatch is limited to the rendered tree:**
+    `dispatch_event_async` now raises `DispatchError` for any
+    registered element id absent from the session's current tree
+    (new `_rendered_ids()` walk in `server.py`). Covers closed
+    modals and inactive tabs (both sink-built). Id consumption is
+    deliberately unchanged — a closed modal still consumes its
+    positional id, so the Phase 3 id-stability property holds; the
+    one existing test that planted a value in a closed modal's
+    input *via dispatch* (`test_modal_toggle_keeps_input_ids_and_values`)
+    was restructured to plant it while the modal is open — its
+    id/value-stability assertions are unchanged, and a real client
+    could never have sent that event (it cannot see the input).
+    `docs/THREAT_MODEL.md`: the gap moved from "Known limitations"
+    to the mitigations table.
+  - **Fix 2 — `_port_in_use()` address family:** `AF_INET6` when
+    the host contains a colon, else `AF_INET` (IPv6 hosts always
+    reported "in use" on a free port).
+  - **Fix 3 — table header union:** `_normalize_table` derives the
+    header from the union of dict-row keys in first-seen order;
+    explicit `columns` still win; missing keys still produce the
+    same `None` empty cell. `docs/API.md` corrected (it documented
+    the dropping behaviour).
+  - **Fix 4 — dataframe `None` last both ways:** `Page.dataframe`
+    partitions `None`-valued rows out before sorting and appends
+    them after, in original relative order; the mixed-type
+    `_sort_key` ordering for present values is untouched.
+  - **Fix 5 — hygiene:** `pydantic` removed from dependencies
+    (declared, never imported); `starlette>=0.37,<2`;
+    `asyncio_default_fixture_loop_scope = "function"` pinned in
+    the pytest config (the deprecation warning no longer fires);
+    `Cache-Control: no-store` added by the security-headers
+    middleware for `/api/` paths only (static assets stay
+    cacheable); `.github/dependabot.yml` added (weekly pip / npm /
+    github-actions). **Follow-up for the repo owner:** a pip-audit
+    CI job is still pending — `.github/workflows/ci.yml` cannot be
+    pushed through the connector, so the owner must add that job
+    manually (same route as previous workflow updates).
+  - **Fix 1 extension — submit payloads (verification round,
+    2026-12-07):** the independent static review noted that the
+    tree check guards the dispatched element but not the field ids
+    inside a submit payload; a dynamic probe confirmed it — a form
+    field inside a closed modal is registered as a form field, and
+    a crafted submit stored its value (`session.inputs`) and let
+    the builder see it in `on_submit`, and its validator could
+    block a legitimate submit. `_dispatch_submit` now filters the
+    form's fields to those present in the rendered tree at both
+    stages (store/validate), silently ignoring hidden fields'
+    payload values. Three regression tests cover: crafted value
+    not stored, hidden validator not blocking, and the same field
+    storing normally once its modal is open.
+  - **Tests:** 16 new — `tests/unit/test_phase8_fixes.py` (15:
+    closed-modal button/input rejection, open-modal dispatch,
+    inactive-tab rejection + activation, free/bound port checks
+    for IPv4 and IPv6, table header union/order/explicit-columns,
+    dataframe `None`-last for numbers and strings, and the three
+    submit-payload tests above) and one
+    integration test for `Cache-Control: no-store` in
+    `tests/integration/test_phase6_security.py`. All four
+    behavioural probes re-run after the fixes: hidden dispatch
+    rejected (handler not run), `_port_in_use("::", free)` now
+    `False`, table header `['a', 'b']` with body
+    `[[1, None], [2, 99]]`, dataframe descending now
+    `[2, 1, None]`. An independent verification pass (separate
+    from the builder) re-ran the full battery — both Pythons,
+    packaging, build, lint/typecheck — and its own probes,
+    including live-server counter and gallery modal flows.
 
 ## Test status
 
-Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-07 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **230 passed, 6 skipped** (212 through Phase 6 + 18 Phase 7 docs/examples tests, incl. the 2 Phase 7 review-fix tests; the 6 skipped are the gated packaging tests, run separately) |
+| Python tests | `pytest` | ✅ **246 passed, 6 skipped** (230 through Phase 7 + 16 Phase 8 tests; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
 | Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
@@ -498,7 +580,7 @@ Verified locally on 2026-12-05 (Python 3.12.3, Node v24.22.1, npm 10.9.4):
 | Frontend tests | `npx vitest run` | ✅ **44 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 132,616 B + sdist ≈256.4 kB (110 files; both grew with the Phase 7 docs/examples and the review-fix edits — the README is the wheel's long description; the sdist byte count drifts a few bytes between builds in the gzip layer, so it is quoted approximately — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
+| Wheel build | `python -m build` | ✅ wheel 134,329 B + sdist ≈268.4 kB (the sdist byte count drifts a few bytes between builds in the gzip layer, so it is quoted approximately — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
@@ -631,8 +713,25 @@ assets load, WebSocket round-trip succeeds) rather than by a browser
 executing the page under the policy. This remains an open item and
 must not be claimed until it actually runs.
 
+Phase 8 test inventory: unit (`tests/unit/test_phase8_fixes.py`,
+15 tests) — closed-modal button and input dispatch rejected with
+the handler never running and no value stored, the same elements
+dispatching normally once the modal is open, an inactive tab's
+button rejected and dispatchable after switching to its tab,
+submit payloads unable to write or validate a form field inside a
+closed modal (and storing it once the modal is open),
+`_port_in_use` False for free IPv4/IPv6 ports and True for a bound
+port, table header union (content, first-seen order, explicit
+`columns` precedence), dataframe `None`-last in both directions
+for numeric and string columns; integration — one
+`Cache-Control: no-store` test (session create, tree fetch and API
+error responses carry it; `/` and `/health` do not) added to
+`tests/integration/test_phase6_security.py` (13 tests there now).
+
 Notes: pytest emits a `StarletteDeprecationWarning` about `httpx` with
-`starlette.testclient` (cosmetic; the suite passes). The sandbox's
+`starlette.testclient` (cosmetic; the suite passes). The
+pytest-asyncio fixture-loop-scope deprecation warning no longer
+fires — the scope is pinned in `pyproject.toml` (Phase 8). The sandbox's
 `*_proxy` environment variables intercept loopback traffic, so live
 checks use `trust_env=False` / `proxy=None` for their clients.
 
@@ -674,13 +773,14 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   indices, so conditional elements can shift an interactive element's id
   (and the value/handlers bound to it). `key=` (Phase 3) is the remedy —
   see ADR 0005/0006.
-- Elements inside a **closed modal** are built into a sink (so positional
-  ids stay stable across renders — the modal node consumes an id in both
-  states, so toggling never shifts ids or values) and their handlers are
-  registered even though the elements are not rendered; a client that
-  somehow learned such an element id could dispatch to it. The ids are
-  not exposed in the tree while the modal is closed, but the registry
-  does not yet distinguish rendered from sink-built elements.
+- Elements inside a **closed modal** (or an inactive tab) are built
+  into a sink, so positional ids stay stable across renders — the
+  modal node consumes an id in both states, so toggling never shifts
+  ids or values — and their handlers are registered even though the
+  elements are not rendered. Since Phase 8 that registration is no
+  longer reachable: dispatch rejects any element id that is not
+  present in the session's current rendered tree, so a client cannot
+  invoke a hidden handler even if it guesses the id.
 - **Streaming completion is a tree re-fetch, not a patch:** when a
   generator finishes, SSE subscribers get a `refresh` event and the
   frontend re-fetches the whole tree (deliberate simplicity — ADR
@@ -715,21 +815,24 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Push Phase 7 to `mohsinali629/zolvane` (separate step, maintainer's
-   go-ahead; the maintainer may also need to update
-   `.github/workflows/ci.yml` manually again — the connector cannot
-   push workflow files, and Phase 6 added the contrast + benchmark
-   smoke steps to it; Phase 7 did not change the workflow).
-2. Browser E2E test once a browser/Playwright is available (also closes
+1. Push Phase 8 to `mohsinali629/zolvane` (separate step, maintainer's
+   go-ahead).
+2. **Owner follow-up (Phase 8):** add a pip-audit job to
+   `.github/workflows/ci.yml` manually — the connector cannot push
+   workflow files. Dependabot (`.github/dependabot.yml`, Phase 8)
+   already covers version-update PRs for pip, npm and Actions.
+3. Browser E2E test once a browser/Playwright is available (also closes
    the visual both-themes / responsive-layout verification honestly,
    and would let the CSP be verified by a real browser executing the
    page under the policy — currently verified at the HTTP/resource
    level plus policy analysis).
-3. Verify the Dockerfile: build the image and run the counter example
+4. Verify the Dockerfile: build the image and run the counter example
    in it on a machine with Docker, then add the CI Docker job.
-4. Phase 8: beta release — **only with the maintainer's explicit
-   authorisation** (TestPyPI/PyPI), after the name's legal clearance
-   checks.
+5. Phase 9: hardening batch (per-session lock, streaming upload
+   abort, bounded queues, per-client limits, frontend fixes) from
+   the panel-review plan; the beta release is Phase 11 in that
+   plan — **only with the maintainer's explicit authorisation**
+   (TestPyPI/PyPI), after the name's legal clearance checks.
 
 Note: `/tmp` in this development environment is a small (512 MB)
 tmpfs. Packaging tests create venvs and isolated build environments,
