@@ -53,6 +53,14 @@ Issues = "https://github.com/mohsinali629/zolvane/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/zolvane"]
+# The wheel-build staging directory is never enumerated as package
+# files: the build hook force-includes it exactly once, so enumeration
+# must skip it unconditionally. (Hatchling's enumeration follows
+# .gitignore, which hides the staging directory in a normal checkout —
+# but the multi-stage Dockerfile's COPY set contains neither .git nor
+# .gitignore, so there the staged files were enumerated AND
+# force-included, and the wheel build died on the duplicate path.)
+exclude = ["src/zolvane/static"]
 
 # Custom build hook (hatch_build.py): builds the React frontend with
 # Node at wheel-build time and stages it as src/zolvane/static/ inside
