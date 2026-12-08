@@ -142,9 +142,88 @@ def test_wheel_build_with_incomplete_staged_frontend_fails(tmp_path: Path) -> No
     outdir = tmp_path / "wheel"
     outdir.mkdir()
     result = run_build(["--wheel", "--outdir", str(outdir)], staged, node_on_path=True)
+    output = result.stdout + result.stderr
     assert result.returncode != 0
-    assert "assets" in result.stdout + result.stderr
+    # The failure must be the hook's *validation* error naming the
+    # missing assets/ directory — pinned explicitly so this test can
+    # never pass for the wrong reason: a wheel build that instead dies
+    # on hatchling's duplicate-path error ("A second file is being
+    # added to the wheel archive at the same path", the staged-frontend
+    # enumeration bug) also exits non-zero, and a bare non-zero +
+    # "assets" assertion could not tell the two apart if validation
+    # ever stopped running first.
+    assert "assets/ directory is missing" in output
+    assert "second file is being added" not in output
     assert not list(outdir.glob("*.whl"))
+
+
+def test_wheel_build_with_valid_staged_frontend_without_node(tmp_path: Path) -> None:
+    """A valid pre-staged frontend builds a wheel with no Node (Docker path).
+
+    The multi-stage Dockerfile copies a built frontend into
+    src/zolvane/static/, then runs ``pip install .`` with no Node in
+    the Python stage. Its COPY set contains neither .git nor
+    .gitignore — and that second absence is the trigger: hatchling's
+    package enumeration follows .gitignore, which hides the staging
+    directory in a normal checkout, but with no .gitignore present the
+    staged files are enumerated *and* force-included by the build
+    hook, which killed the wheel build with "A second file is being
+    added to the wheel archive at the same path" (found by the CI
+    docker job's first run). pyproject.toml now excludes the staging
+    directory from the wheel target's enumeration unconditionally.
+
+    The staged frontend is hand-written and minimal (index.html plus
+    the assets/ files it references, so the hook's validation passes)
+    — no real npm build is needed to reproduce the Docker condition.
+    """
+    staged = tmp_path / "repo"
+    shutil.copytree(
+        REPO_ROOT,
+        staged,
+        ignore=shutil.ignore_patterns(
+            "node_modules",
+            "dist",
+            ".venv",
+            "__pycache__",
+            ".git",
+            ".gitignore",
+            "*.egg-info",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+        ),
+    )
+    assert not (staged / ".git").exists(), "the Docker condition is a non-VCS tree"
+    assert not (staged / ".gitignore").exists(), (
+        "the Dockerfile COPY set has no .gitignore — with one present, "
+        "hatchling would skip the staged directory and the bug would hide"
+    )
+    static_dir = staged / "src" / "zolvane" / "static"
+    assets_dir = static_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    staged_index = (
+        "<!doctype html><html><head>"
+        '<link rel="stylesheet" href="/assets/index.css">'
+        "</head><body>"
+        "<!-- staged-frontend-marker -->"
+        '<script src="/assets/index.js"></script>'
+        "</body></html>"
+    )
+    (static_dir / "index.html").write_text(staged_index, encoding="utf-8")
+    (assets_dir / "index.js").write_text("/* staged js */", encoding="utf-8")
+    (assets_dir / "index.css").write_text("/* staged css */", encoding="utf-8")
+    outdir = tmp_path / "wheel"
+    outdir.mkdir()
+    result = run_build(["--wheel", "--outdir", str(outdir)], staged, node_on_path=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    wheel = built_wheel_path(outdir)
+    frontend = wheel_frontend_files(wheel)
+    assert "zolvane/static/index.html" in frontend
+    assert "zolvane/static/assets/index.js" in frontend
+    assert "zolvane/static/assets/index.css" in frontend
+    with zipfile.ZipFile(wheel) as zf:
+        bundled_index = zf.read("zolvane/static/index.html").decode("utf-8")
+    assert bundled_index == staged_index, "the wheel must bundle the staged frontend"
 
 
 def test_sdist_builds_without_node_and_contains_frontend_source(tmp_path: Path) -> None:
