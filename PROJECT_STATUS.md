@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-09 (Phase 10)_
+_Last updated: 2026-12-09 (Phase 10 + staged-frontend fix)_
 
 ## Current phase
 
@@ -32,12 +32,17 @@ smoke against the packaged wheel; script
 changes; the gated suite last ran green at Phase 9); vitest 49
 passed; ruff/format/mypy strict clean; wheel built
 (141,213 B) with `pytest-cov` present only in the dev extras.
+(The Phase 10 follow-up below re-ran everything after the
+staged-frontend fix: 286 passed, 7 skipped; packaging 7 passed;
+wheel unchanged at 141,213 B.)
 Stated plainly: **the ci.yml changes are prepared locally and
 take effect only when the maintainer uploads the file** —
-workflow files cannot be pushed by the automation — and **the
-browser and docker jobs have never run**: browser E2E remains
-unclaimed and the Dockerfile keeps its UNVERIFIED label until
-their first green CI run. The beta release is Phase 11 in the
+workflow files cannot be pushed by the automation. (First-run
+outcome, recorded in the Phase 10 follow-up milestone below: the
+`browser` job went green; the `docker` job failed on a real
+staged-frontend wheel-build bug, since fixed — the Dockerfile
+keeps its UNVERIFIED label until a `docker` run goes green.)
+The beta release is Phase 11 in the
 post-review plan and requires the maintainer's explicit
 authorisation.
 
@@ -678,15 +683,50 @@ authorisation.
     **Neither new job has run yet** — first run pending the
     ci.yml upload.
 
+- **Phase 10 follow-up — staged-frontend wheel build fix
+  (2026-12-09):** the maintainer uploaded the Phase 10 ci.yml and
+  its first run split the two new jobs: `browser` went **green**
+  (first real-browser verification), while `docker` **failed** in
+  `pip install .` — the Dockerfile's staged-frontend path was
+  broken. Root cause: the Python stage stages the built frontend
+  at `src/zolvane/static/` and the build hook force-includes it,
+  but hatchling's package enumeration follows `.gitignore`, and
+  the Dockerfile's COPY set contains neither `.git` nor
+  `.gitignore`, so in the Docker tree the staged files were
+  enumerated as package files too and the wheel build died with
+  `ValueError: A second file is being added to the wheel archive
+  at the same path: zolvane/static/index.html`. (In a normal
+  checkout `.gitignore` hides the staging directory, which is why
+  no local build ever saw this; the packaging suite only tested
+  *incomplete* staging, whose validation failure fires before the
+  collision.) Fix: the wheel target in `pyproject.toml` now
+  excludes `src/zolvane/static` from enumeration, mirroring the
+  sdist target. Regression coverage: a new packaging test builds
+  a wheel from a valid hand-staged frontend in a copied tree with
+  no `.git` and no `.gitignore`, Node off PATH, and asserts the
+  staged files land in the wheel (it fails on the pre-fix
+  configuration and passes after); the incomplete-staging test
+  now pins its failure to the hook's validation wording and
+  asserts the duplicate-path error is absent. Verified: full
+  suite **286 passed, 7 skipped** on both Pythons (the extra
+  skip is the new gated packaging test); packaging suite
+  **7 passed**; a Docker-stage simulation against the real tree
+  (Dockerfile COPY set, real `frontend/dist` staged, fresh venv,
+  `pip install --no-cache-dir .`) installs cleanly and the
+  installed server answers `/health` and serves the real
+  frontend. **Docker status: job prepared, first run failed on
+  this bug, fix pushed — awaiting a green CI `docker` run; the
+  Dockerfile keeps its UNVERIFIED label until then.**
+
 ## Test status
 
 Verified locally on 2026-12-09 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **286 passed, 6 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
+| Python tests | `pytest` | ✅ **286 passed, 7 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 7 skipped are the gated packaging tests, run separately — the count grew by one with the Phase 10 follow-up's staged-frontend regression test). Same totals on Python 3.10.22 |
 | Coverage | `pytest --cov=zolvane --cov-report=term-missing` (Python 3.12) | ✅ **91% total** (1,507 statements, 134 missed; Phase 10 baseline was 88% / 174 missed). Per file: `cli.py` **100%** (was 68%), `app.py` 95%, `differ.py` 97%, `session.py` 98%, `validators.py` 91%, `server.py` 84%, `__init__.py` 100%. CI gate `--cov-fail-under=90` passes locally (91.11%) |
-| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Not re-run in Phase 10 (no packaging changes); last run at Phase 9 |
+| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly — now pinned to the validation wording; **valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node** (Phase 10 follow-up regression test); sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Re-run in full with the staged-frontend fix, 2026-12-09 |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
@@ -901,9 +941,10 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   Docker binary exists in the development environment. They are
   reviewed-but-unrun examples; build the image and run the counter
   example in it before relying on them. Phase 10 prepared a CI
-  `docker` job (build + `/health` smoke) in ci.yml; the label
-  stays until that job has actually run green (first run pending
-  the maintainer's ci.yml upload).
+  `docker` job (build + `/health` smoke) in ci.yml; its first run
+  failed on a real staged-frontend wheel-build bug (see the
+  Phase 10 follow-up milestone), which is fixed — the label stays
+  until a `docker` run has actually gone green.
 - The styled UI requires a built frontend: an installed wheel bundles
   it (Phase 5), but an editable install without a frontend build
   still serves the explanatory placeholder page at `/` (the API
@@ -971,12 +1012,12 @@ checks use `trust_env=False` / `proxy=None` for their clients.
    and unchanged; Dependabot (`.github/dependabot.yml`, Phase 8)
    covers version-update PRs for pip, npm and Actions — its
    Actions PRs will now propose SHA-pinned updates.)
-3. Check the first CI run with the new ci.yml — in particular the
-   `browser` job (first real-browser verification; also lets the
-   CSP be verified by a real browser executing the page under the
-   policy) and the `docker` job (first Dockerfile verification).
-   Only after a green run may the "Browser E2E not run" and
-   "Docker is unverified" labels be retired.
+3. ~~Check the first CI run with the new ci.yml~~ — done: the
+   `browser` job went green (first real-browser verification),
+   and the `docker` job failed on the staged-frontend wheel-build
+   bug recorded in the Phase 10 follow-up milestone. That bug is
+   fixed; re-check the next CI run — only after a green `docker`
+   run may the "Docker is unverified" label be retired.
 4. Keep the coverage gate honest: raise `--cov-fail-under` as
    coverage improves (next candidate: `server.py`, 84%); never
    lower it silently.
