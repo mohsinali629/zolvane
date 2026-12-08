@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-09 (Phase 11 beta prep — 0.1.0b1 prepared, not published)_
+_Last updated: 2026-12-09 (Phase 11 — 0.1.0b1 published to TestPyPI and install-verified; PyPI pending)_
 
 ## Current phase
 
@@ -48,9 +48,12 @@ is retired.)
 see the Phase 11 milestone below). The version is bumped to
 `0.1.0b1`, the CHANGELOG's Unreleased content moved under
 `## [0.1.0b1] - 2026-12-09`, release artifacts are built and
-verified, and the full battery is green. **Nothing has been
-uploaded**: publishing to TestPyPI/PyPI awaits the maintainer's
-token and explicit upload go-ahead.
+verified, and the full battery is green. **`0.1.0b1` is
+published on TestPyPI** (2026-12-09,
+https://test.pypi.org/project/zolvane/0.1.0b1/) and a fresh-venv
+install from TestPyPI passed the serve smoke (Node unreachable:
+`/health` OK, real frontend at `/`). **PyPI has not been
+uploaded** — it awaits a second, separate maintainer go-ahead.
 
 ## Completed milestones
 
@@ -749,8 +752,14 @@ token and explicit upload go-ahead.
   `/`; (b) a wheel rebuilt from the sdist (Node on PATH for the
   build, as designed) is **byte-identical** to the direct wheel
   (same sha256) and passes the same install + serve smoke.
-  **Status: awaiting the maintainer's TestPyPI token and explicit
-  upload go-ahead — nothing has been uploaded or published.**
+  **Status: published to TestPyPI on 2026-12-09** with the
+  maintainer's token and go-ahead (a first token was rejected by
+  TestPyPI with "invalid or non-existent authentication
+  information"; a fresh account-wide token succeeded). Fresh-venv
+  install from TestPyPI verified: version `0.1.0b1`, bundled
+  frontend present, `/health` OK and the real frontend served
+  with Node unreachable. PyPI upload still pending a second
+  separate go-ahead.
 
 ## Test status
 
@@ -1035,12 +1044,10 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Phase 11 publish step (maintainer only):** provide a
-   TestPyPI API token and the explicit upload go-ahead; then
-   upload `0.1.0b1` to TestPyPI, verify a fresh-venv install from
-   TestPyPI, and only then — with a second explicit go-ahead —
-   upload to PyPI. Prep is complete (see the Phase 11 milestone);
-   nothing has been uploaded.
+1. **Phase 11 PyPI step (maintainer only):** TestPyPI is done
+   (uploaded and install-verified 2026-12-09). Uploading the same
+   artifacts to real PyPI needs a second explicit go-ahead and a
+   pypi.org API token (a separate account from TestPyPI).
 2. Push the Phase 11 prep changes (version bump, CHANGELOG,
    status docs) to `mohsinali629/zolvane` (separate step,
    maintainer's go-ahead), and tag `v0.1.0b1` with the release.
