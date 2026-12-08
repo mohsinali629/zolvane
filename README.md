@@ -9,10 +9,10 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** pre-alpha (`0.1.0.dev0`). Phases 1–7 are complete: runtime,
-> components, forms, streaming, packaging, hardening, and documentation.
-> The package is **not on PyPI yet** — see [Roadmap](docs/ROADMAP.md) and
-> [Project status](PROJECT_STATUS.md).
+> **Status:** beta (`0.1.0b1`). Phases 1–10 are complete: runtime,
+> components, forms, streaming, packaging, hardening, documentation, and
+> quality gates. The package is **not on PyPI yet** — see
+> [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
 
 ## Features
 
