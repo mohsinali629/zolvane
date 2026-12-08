@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 10 quality gates & documentation:**
+  - **Coverage gate:** `pytest-cov` joins the dev extras and
+    `pyproject.toml` gains `[tool.coverage]` configuration.
+    `cli.py` coverage was raised from 68% to 100% with 13 new
+    tests (the serve paths with `uvicorn.run` stubbed — plain,
+    `--reload`, `--open` wiring, uvicorn `OSError`; the `--reload`
+    ASGI factory; the browser-opener poll loop; the `__main__`
+    guard; the loader's no-loader branch; main()'s in-process
+    port-in-use refusal), taking the measured total from 88% to
+    91%. The CI test step is now
+    `pytest --cov=zolvane --cov-fail-under=90`.
+  - **README:** the Quickstart now warns *before* the install
+    command that the package is not on PyPI yet, with
+    checkout-based install routes (build the wheel, or
+    `pip install -e ".[dev]"`); the development setup lists
+    `ruff format --check src tests`, matching what CI enforces.
+  - **`.env.example`** at the repo root: `ZOLVANE_HOST` /
+    `ZOLVANE_PORT` with defaults and flag precedence, plus a note
+    on the internal reload variable.
+  - **CI, prepared locally — takes effect when the maintainer
+    uploads `.github/workflows/ci.yml`** (workflow files cannot be
+    pushed by the automation): all `actions/*` references pinned
+    to commit SHAs (`checkout` v4.4.0, `setup-python` v5.6.0,
+    `setup-node` v4.4.0; SHAs resolved from the GitHub API); a
+    new `browser` job (Playwright/Chromium smoke test against the
+    packaged wheel; script `tests/browser/smoke_counter.py`) and
+    a new `docker` job (image build + `/health` smoke). **Both
+    jobs are prepared, not yet run:** browser E2E remains
+    unclaimed and the Dockerfile keeps its UNVERIFIED label until
+    their first green CI run.
+
 - **Phase 9 hardening — per-client session cap and HTTP Origin
   checks:**
   - **`App(..., max_sessions_per_client=100)`** (keyword-only,
