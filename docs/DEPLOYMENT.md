@@ -170,9 +170,9 @@ The image runs `examples/counter.py` by default. To run your own app,
 mount it and override the command (see the comments in
 `docker-compose.yml`).
 
-> **UNVERIFIED:** the Dockerfile and compose file have **not** been
-> built or run — no Docker is available in the development
-> environment. They are reviewed-but-unrun examples: build the image
-> and run the counter example in it before relying on them, and the
-> CI workflow deliberately has no Docker job until the Dockerfile is
-> verified.
+> **Docker verification:** the Dockerfile is verified by the CI
+> `docker` job — GitHub Actions builds the image and checks the
+> running container's `/health` (first green run 2026-12-09). The
+> compose file has not itself been run (no Docker is available in
+> the development environment), so treat compose as a reviewed
+> example and the Dockerfile as CI-proven.
