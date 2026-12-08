@@ -9,8 +9,10 @@
 #     - ./myapp.py:/app/myapp.py
 #   command: ["zolvane", "run", "myapp.py", "--host", "0.0.0.0", "--port", "8000"]
 #
-# UNVERIFIED: the Dockerfile this builds has not been run — no Docker is
-# available in the development environment (see PROJECT_STATUS.md).
+# The Dockerfile this builds is verified by the CI `docker` job
+# (image build + /health; first green run 2026-12-09). This compose
+# file itself has not been run — no Docker is available in the
+# development environment (see PROJECT_STATUS.md).
 
 services:
   zolvane:
