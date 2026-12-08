@@ -30,6 +30,19 @@ def test_load_module_without_app(tmp_path: Path) -> None:
         load_app(source)
 
 
+def test_load_file_with_unknown_extension(tmp_path: Path) -> None:
+    # A file the import system has no loader for (here: .txt) makes
+    # spec_from_file_location return a spec with loader=None, which
+    # load_app reports as "could not load a Python module".
+    source = tmp_path / "app.txt"
+    source.write_text(
+        "import zolvane as ui\n\napp = ui.App(title='Txt')\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AppLoadError, match="could not load a Python module"):
+        load_app(source)
+
+
 def test_load_module_with_syntax_error(tmp_path: Path) -> None:
     source = tmp_path / "broken.py"
     source.write_text("def broken(:\n", encoding="utf-8")
