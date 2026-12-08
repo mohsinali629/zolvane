@@ -1,53 +1,45 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-08 (Phase 9)_
+_Last updated: 2026-12-09 (Phase 10)_
 
 ## Current phase
 
-**Phase 9 — Hardening batch: built and verified locally**
-(2026-12-08). The expert panel's remaining findings were
-*static-only* (code reading, no exploits), so every item was
-addressed test-first: a failing test or probe against the pre-fix
-code first, then the fix. Delivered: (1) a per-session
-`asyncio.Lock` serialising dispatch and stream-completion renders
-(pre-fix probe: two concurrent dispatches on one session ran their
-handler bodies interleaved, `['enter', 'enter', 'exit', 'exit']`);
-(2) upload early abort at the ASGI receive level (pre-fix: a
-chunked oversize body was consumed in full — all 61 drip-fed
-chunks — before the 413); (3) bounded SSE/stream queues (1000;
-a non-consuming subscriber is dropped, publishers never block) and
-a 1 MiB WebSocket message cap (error reply + 1009 close); (4) a
-per-client session cap — new `App(max_sessions_per_client=100)`,
-503 beyond it — and the WebSocket Origin policy extended to
-session creation and uploads (mismatched `Origin` → 403, missing
-stays allowed, malformed rejected cleanly); (5) four frontend
-fixes — path-aware session restore (a stored id is only restored
-on the path that created it), slider send coalescing (≤1 event per
-100 ms during a drag, final value flushed once on release),
-FIFO-matched busy-id set for concurrent sends, and the modal
-focus-trap effect keyed on the modal's stable id (re-renders no
-longer reshuffle the open-modal stack); (6) CLI loader hygiene
-(failed imports no longer leave a half-initialised module in
-`sys.modules`; multiple distinct `App` instances with none named
-`app` fail loudly) and the `select()` stale-value reset moved onto
-`_add_input`'s sanitize hook (no behaviour change; pinned by
-regression tests). The frozen v1 API is untouched (one additive
-`App` keyword). Verification: **272 passed, 6 skipped** on both
-Python 3.12 and CPython 3.10.22; packaging tests 6 passed; vitest
-49 passed; ruff/format/mypy strict clean; wheel built
-(140,621 B). The independent review's one Should-fix (S1) was
-then fixed: the synchronous `dispatch_event` wrapper hung forever
-when the session lock was held by a dispatch on another thread's
-event loop (an `asyncio.Lock` wakeup cannot cross loops); it now
-fails fast with `DispatchError`, with a regression test —
-**273 passed, 6 skipped** on both Pythons after the fix.
-Remaining open items, unchanged and stated plainly: a
-real-browser end-to-end run is **still not possible** (no browser
-in the development environment); the Dockerfile is **still
-unverified** (no Docker); pushing Phase 9 to GitHub is a separate
-step pending the maintainer's go-ahead. The beta release is
-Phase 11 in the post-review plan and requires the maintainer's
-explicit authorisation.
+**Phase 10 — Quality gates & documentation: built and verified
+locally** (2026-12-09). Phase 9 was pushed and its CI run is
+fully green (all 7 jobs, including the pip-audit `security` job).
+Phase 10 delivered: (1) a **coverage gate** — `pytest-cov` in the
+dev extras, `[tool.coverage]` config in `pyproject.toml`, and
+`cli.py` coverage raised from **68% to 100%** with 13 new tests
+(the serve paths with `uvicorn.run` stubbed, the `--reload`
+factory, the browser-opener poll loop, the `__main__` guard, the
+loader's no-loader branch), taking the measured total from
+**88% to 91%**; the CI gate is `--cov-fail-under=90` (one point
+of headroom under the measured floor) and passes locally;
+(2) **README fixes** — the Quickstart's "not on PyPI" warning now
+precedes the install commands, with checkout-based install
+routes, and the development setup lists
+`ruff format --check src tests` as CI enforces; (3)
+**`.env.example`** documenting `ZOLVANE_HOST` / `ZOLVANE_PORT`;
+(4) **CI preparations in `.github/workflows/ci.yml`** — all
+`actions/*` references pinned to commit SHAs (resolved from the
+GitHub API: checkout v4.4.0, setup-python v5.6.0, setup-node
+v4.4.0) and two new jobs prepared: `browser` (Playwright/Chromium
+smoke against the packaged wheel; script
+`tests/browser/smoke_counter.py`) and `docker` (image build +
+`/health` smoke). The frozen v1 API is untouched. Verification:
+**286 passed, 6 skipped** on both Python 3.12 and CPython
+3.10.22; packaging tests not re-run in this phase (no packaging
+changes; the gated suite last ran green at Phase 9); vitest 49
+passed; ruff/format/mypy strict clean; wheel built
+(141,213 B) with `pytest-cov` present only in the dev extras.
+Stated plainly: **the ci.yml changes are prepared locally and
+take effect only when the maintainer uploads the file** —
+workflow files cannot be pushed by the automation — and **the
+browser and docker jobs have never run**: browser E2E remains
+unclaimed and the Dockerfile keeps its UNVERIFIED label until
+their first green CI run. The beta release is Phase 11 in the
+post-review plan and requires the maintainer's explicit
+authorisation.
 
 ## Completed milestones
 
@@ -60,13 +52,13 @@ explicit authorisation.
   announcement.)
 - **Repository inspection (Mode B §B.1)** — target repo
   `mohsinali629/zolvane` initially contained only a `README.md`
-  ("# zolvane") and one initial commit on `main`. It now contains the
-  **pushed Phases 1–6** (Phase 6 pushed 2026-12-05, 96 files, head
-  `1e3fc89`; the two connector-blocked files
+  ("# zolvane") and one initial commit on `main`. It now contains
+  **all pushed phases through Phase 9** (Phase 9 pushed 2026-12-08,
+  head `50a260d`, with the full CI matrix green including the
+  pip-audit security job; the two connector-blocked files
   `.github/workflows/ci.yml` and `frontend/package-lock.json`
-  were uploaded manually by the maintainer on 2026-12-02 and verified
-  byte-for-byte — CI is now live). Phase 7 is built and verified
-  locally and is not yet pushed.
+  were uploaded manually by the maintainer and verified
+  byte-for-byte — CI has been live since 2026-12-02).
 - **Phase 1 foundation files** — governance docs, `pyproject.toml`
   (hatchling, `src/` layout), CLI stub, React/TS/Vite frontend scaffold with
   design tokens, smoke tests, CI workflow, architecture docs, ADRs 0001–0004.
@@ -643,14 +635,58 @@ explicit authorisation.
     fix: **273 passed, 6 skipped** on both Python 3.12 and
     CPython 3.10.22.
 
+- **Phase 10 quality gates & documentation (2026-12-09)** —
+  coverage gate, README honesty fixes, `.env.example`, and CI
+  preparations (SHA pinning + browser/docker jobs):
+  - **Coverage:** baseline reproduced before changes (total 88%,
+    1,507 statements / 174 missed; `cli.py` weakest at 68% —
+    40 missed: the serve block, the `--reload` factory, the
+    browser-opener poll loop, the loader's no-loader branch, the
+    `__main__` guard). 13 new tests in `tests/unit/test_cli.py`
+    (+12) and `tests/unit/test_cli_load.py` (+1) cover those paths
+    with `uvicorn.run` stubbed and the opener's thread/clock/socket
+    faked, so no real server or browser is involved. After:
+    **`cli.py` 100%**, total **91%** (134 missed). `pytest-cov`
+    added to the dev extras; `[tool.coverage.run]` /
+    `[tool.coverage.report]` added to `pyproject.toml`; the CI
+    test step becomes `pytest --cov=zolvane --cov-fail-under=90`
+    (measured floor 91.11%, one point of headroom), verified
+    passing locally on Python 3.12. The plain `pytest` run is
+    unchanged in shape: **286 passed, 6 skipped** on both
+    Pythons.
+  - **README:** Quickstart warning moved before the install
+    commands (checkout routes: build the wheel, or
+    `pip install -e ".[dev]"`); development setup gained
+    `ruff format --check src tests`.
+  - **`.env.example`:** `ZOLVANE_HOST` / `ZOLVANE_PORT` with
+    defaults, flag precedence, and the internal
+    `ZOLVANE_RELOAD_APP_FILE` noted as not user-set.
+  - **ci.yml (prepared; owner upload required):** actions pinned
+    by SHA — `actions/checkout@11d5960a…` (v4.4.0),
+    `actions/setup-python@a26af69b…` (v5.6.0),
+    `actions/setup-node@49933ea5…` (v4.4.0), each resolved from
+    the GitHub API tags endpoint with the moving major tag
+    cross-checked to point at the same commit; new `browser`
+    job (build wheel → install into a clean venv → serve
+    `examples/counter.py` → Chromium via Playwright runs
+    `tests/browser/smoke_counter.py`, which asserts the Counter
+    heading, clicks Increment and waits for `Count: 1` with
+    polling expects, never fixed sleeps) and new `docker` job
+    (`docker build`, container polled on `/health` for ~30 s,
+    logs dumped on failure). The YAML parses; jobs are now
+    python / frontend / packaging / security / browser / docker.
+    **Neither new job has run yet** — first run pending the
+    ci.yml upload.
+
 ## Test status
 
-Verified locally on 2026-12-08 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-09 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **273 passed, 6 skipped** (246 through Phase 8 + 26 Phase 9 tests + 1 Phase 9 review-fix test; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
-| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
+| Python tests | `pytest` | ✅ **286 passed, 6 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 6 skipped are the gated packaging tests, run separately). Same totals on Python 3.10.22 |
+| Coverage | `pytest --cov=zolvane --cov-report=term-missing` (Python 3.12) | ✅ **91% total** (1,507 statements, 134 missed; Phase 10 baseline was 88% / 174 missed). Per file: `cli.py` **100%** (was 68%), `app.py` 95%, `differ.py` 97%, `session.py` 98%, `validators.py` 91%, `server.py` 84%, `__init__.py` 100%. CI gate `--cov-fail-under=90` passes locally (91.11%) |
+| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **6 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Not re-run in Phase 10 (no packaging changes); last run at Phase 9 |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
@@ -659,7 +695,7 @@ Verified locally on 2026-12-08 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1
 | Frontend tests | `npx vitest run` | ✅ **49 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11 + Phase 9 5) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 140,621 B + sdist 288,544 B (the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout |
+| Wheel build | `python -m build` | ✅ wheel 141,213 B + sdist 296,755 B (the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. Phase 10 METADATA check: runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `pytest-cov>=5.0` appears only under `extra == 'dev'` |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
@@ -790,7 +826,12 @@ rendering — not by a visual browser pass. The Content-Security-Policy
 is likewise verified at the HTTP/resource level (headers present,
 assets load, WebSocket round-trip succeeds) rather than by a browser
 executing the page under the policy. This remains an open item and
-must not be claimed until it actually runs.
+must not be claimed until it actually runs. Phase 10 prepared the
+route to closing it: a CI `browser` job (Playwright + Chromium
+against the packaged wheel, script `tests/browser/smoke_counter.py`)
+is written and statically checked (compiles; deliberately not
+pytest-collected), but it has **never run** — its first CI run,
+after the maintainer uploads the updated ci.yml, is the proof.
 
 Phase 8 test inventory: unit (`tests/unit/test_phase8_fixes.py`,
 15 tests) — closed-modal button and input dispatch rejected with
@@ -806,6 +847,25 @@ for numeric and string columns; integration — one
 `Cache-Control: no-store` test (session create, tree fetch and API
 error responses carry it; `/` and `/health` do not) added to
 `tests/integration/test_phase6_security.py` (13 tests there now).
+
+Phase 10 test inventory: 13 new unit tests, all in the CLI files —
+`tests/unit/test_cli.py` (+12: serve success with stubbed
+`uvicorn.run` incl. exact kwargs, ZOLVANE_HOST/ZOLVANE_PORT env
+defaults reaching uvicorn, `--open` wiring to the browser opener,
+`--reload` factory invocation + `ZOLVANE_RELOAD_APP_FILE` set to
+the resolved app path, uvicorn `OSError` → exit 1, in-process
+port-in-use → exit 1, the `__main__` guard via `runpy`, the
+`_reload_app` factory with and without its env var, and the
+browser-opener poll loop — success via loopback for a wildcard
+host, browser-open failure reported not fatal, and the
+never-comes-up path on a fake clock) and
+`tests/unit/test_cli_load.py` (+1: a file with an extension the
+import system has no loader for → "could not load a Python
+module"). Together they take `cli.py` from 68% to 100% statement
+coverage. Not a test: `tests/browser/smoke_counter.py`, the
+Playwright script for the CI `browser` job — named and placed so
+pytest never collects it (verified: collection count is the 292
+above, smoke script absent).
 
 Notes: pytest emits a `StarletteDeprecationWarning` about `httpx` with
 `starlette.testclient` (cosmetic; the suite passes). The
@@ -840,8 +900,10 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   `docker-compose.yml` (Phase 5) have never been built or run — no
   Docker binary exists in the development environment. They are
   reviewed-but-unrun examples; build the image and run the counter
-  example in it before relying on them. CI has no Docker job until
-  the Dockerfile is verified.
+  example in it before relying on them. Phase 10 prepared a CI
+  `docker` job (build + `/health` smoke) in ci.yml; the label
+  stays until that job has actually run green (first run pending
+  the maintainer's ci.yml upload).
 - The styled UI requires a built frontend: an installed wheel bundles
   it (Phase 5), but an editable install without a frontend build
   still serves the explanatory placeholder page at `/` (the API
@@ -898,25 +960,28 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Push Phase 9 to `mohsinali629/zolvane` (separate step, maintainer's
-   go-ahead).
-2. **Owner follow-up (Phase 8):** add a pip-audit job to
+1. Push Phase 10 to `mohsinali629/zolvane` (separate step,
+   maintainer's go-ahead).
+2. **Owner follow-up (Phase 10):** upload the updated
    `.github/workflows/ci.yml` manually — the connector cannot push
-   workflow files (a prepared `ci.yml` with the `security` job was
-   handed over on 2026-12-07). Dependabot (`.github/dependabot.yml`,
-   Phase 8) already covers version-update PRs for pip, npm and
-   Actions.
-3. Browser E2E test once a browser/Playwright is available (also closes
-   the visual both-themes / responsive-layout verification honestly,
-   and would let the CSP be verified by a real browser executing the
-   page under the policy — currently verified at the HTTP/resource
-   level plus policy analysis).
-4. Verify the Dockerfile: build the image and run the counter example
-   in it on a machine with Docker, then add the CI Docker job.
-5. Phase 9: hardening batch (per-session lock, streaming upload
-   abort, bounded queues, per-client limits, frontend fixes) from
-   the panel-review plan; the beta release is Phase 11 in that
-   plan — **only with the maintainer's explicit authorisation**
+   workflow files. The update adds the coverage gate to the python
+   job's test step, pins all `actions/*` references by commit SHA,
+   and adds the `browser` and `docker` jobs. (The Phase 8
+   pip-audit `security` job from the previous upload is included
+   and unchanged; Dependabot (`.github/dependabot.yml`, Phase 8)
+   covers version-update PRs for pip, npm and Actions — its
+   Actions PRs will now propose SHA-pinned updates.)
+3. Check the first CI run with the new ci.yml — in particular the
+   `browser` job (first real-browser verification; also lets the
+   CSP be verified by a real browser executing the page under the
+   policy) and the `docker` job (first Dockerfile verification).
+   Only after a green run may the "Browser E2E not run" and
+   "Docker is unverified" labels be retired.
+4. Keep the coverage gate honest: raise `--cov-fail-under` as
+   coverage improves (next candidate: `server.py`, 84%); never
+   lower it silently.
+5. The beta release is Phase 11 in the post-review plan —
+   **only with the maintainer's explicit authorisation**
    (TestPyPI/PyPI), after the name's legal clearance checks.
 
 Note: `/tmp` in this development environment is a small (512 MB)
