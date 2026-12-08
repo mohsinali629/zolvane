@@ -190,6 +190,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the duplicate-path error is absent, so it cannot pass for the
   wrong reason. The Dockerfile itself is unchanged and **remains
   UNVERIFIED** until a CI `docker` run goes green.
+- **CI verification completed (2026-12-09):** the follow-up CI run
+  on the fixed head was fully green across all six jobs — the
+  `docker` job built the image and passed its `/health` smoke, and
+  the `browser` job passed — so the Dockerfile is verified and its
+  UNVERIFIED label is retired in the Dockerfile, DEPLOYMENT.md and
+  PROJECT_STATUS.md (the compose file itself remains unrun).
 - **Phase 9 hardening batch** (the static findings of the external
   expert panel review of 2026-12-07, addressed test-first — each
   problem was demonstrated against the pre-fix code before fixing):
