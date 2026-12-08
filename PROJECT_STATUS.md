@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-09 (Phase 10 + staged-frontend fix)_
+_Last updated: 2026-12-09 (Phase 11 beta prep — 0.1.0b1 prepared, not published)_
 
 ## Current phase
 
@@ -44,9 +44,13 @@ staged-frontend wheel-build bug, since fixed — and the follow-up
 CI run on the fixed head (2026-12-09) was fully green across all
 six jobs, so the Dockerfile is verified and its UNVERIFIED label
 is retired.)
-The beta release is Phase 11 in the
-post-review plan and requires the maintainer's explicit
-authorisation.
+**Phase 11 — release track: beta prep complete** (2026-12-09;
+see the Phase 11 milestone below). The version is bumped to
+`0.1.0b1`, the CHANGELOG's Unreleased content moved under
+`## [0.1.0b1] - 2026-12-09`, release artifacts are built and
+verified, and the full battery is green. **Nothing has been
+uploaded**: publishing to TestPyPI/PyPI awaits the maintainer's
+token and explicit upload go-ahead.
 
 ## Completed milestones
 
@@ -721,6 +725,33 @@ authorisation.
   `/health` — so the Dockerfile is verified and its UNVERIFIED
   label is retired. The compose file itself remains unrun.**
 
+- **Phase 11 — beta release prep (2026-12-09):** version bumped
+  to **`0.1.0b1`** in `pyproject.toml` and
+  `src/zolvane/__init__.py` (they agree; `zolvane --version`
+  prints `zolvane 0.1.0b1`); current-state mentions updated in
+  `README.md`, `SECURITY.md` and `docs/API.md`. The CHANGELOG's
+  `[Unreleased]` content moved verbatim under
+  `## [0.1.0b1] - 2026-12-09`, leaving a fresh empty
+  `[Unreleased]`. Release notes prepared at
+  `~/workspace/your_files/ZOLVANE_0.1.0b1_RELEASE_NOTES.md`
+  (outside the repo). Artifacts built with `python -m build`:
+  `zolvane-0.1.0b1-py3-none-any.whl` (141,188 B, sha256
+  `0c1d341f81151338414cbfdda390e17563b05146e0c903b52d3479a95a0c1e0f`)
+  and `zolvane-0.1.0b1.tar.gz` (301,765 B, sha256
+  `56bd7d9289b8e13f091186e2064c7b9749bfd31fc06c80e832c37fd3ea5353a6`);
+  `twine check` PASSED on both. Full battery: **286 passed,
+  7 skipped** on Python 3.12 and CPython 3.10.22 with the
+  coverage gate green (**91.11%**, gate 90); packaging suite
+  **7 passed**; vitest **49 passed**; ruff check + format, mypy
+  strict, tsc and eslint all clean. Two install smokes in fresh
+  venvs with Node off PATH: (a) the built wheel installs, serves
+  `examples/counter.py`, `/health` OK and the real frontend at
+  `/`; (b) a wheel rebuilt from the sdist (Node on PATH for the
+  build, as designed) is **byte-identical** to the direct wheel
+  (same sha256) and passes the same install + serve smoke.
+  **Status: awaiting the maintainer's TestPyPI token and explicit
+  upload go-ahead — nothing has been uploaded or published.**
+
 ## Test status
 
 Verified locally on 2026-12-09 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
@@ -733,19 +764,19 @@ Verified locally on 2026-12-09 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
-| Build | `python -m build` | ✅ wheel + sdist built (`zolvane-0.1.0.dev0-py3-none-any.whl`, `.tar.gz`) |
+| Build | `python -m build` | ✅ wheel + sdist built for 0.1.0b1 (`zolvane-0.1.0b1-py3-none-any.whl`, `zolvane-0.1.0b1.tar.gz`); `twine check` PASSED on both |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
 | Frontend tests | `npx vitest run` | ✅ **49 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11 + Phase 9 5) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 141,213 B + sdist 296,755 B (the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. Phase 10 METADATA check: runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `pytest-cov>=5.0` appears only under `extra == 'dev'` |
+| Wheel build | `python -m build` | ✅ wheel 141,188 B + sdist 301,765 B at version 0.1.0b1 (Phase 11 rebuild; the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact, and a wheel rebuilt from the sdist is byte-identical to the direct wheel); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. Phase 10 METADATA check: runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `pytest-cov>=5.0` appears only under `extra == 'dev'` |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
 | Wheel from sdist | unpack sdist, `python -m build --wheel` | ✅ contains `zolvane/static/index.html` + JS/CSS assets |
 | CLI `--reload` | real server, edit app file | ✅ serves, then picks up the edit (heading changes `Version one` → `Version two`) without a restart |
 | CLI port-in-use | second server on the same port | ✅ exits 1 with "already in use" |
-| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0.dev0` |
+| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0b1` (verified from the installed 0.1.0b1 wheel) |
 | Health check | `GET /health` | ✅ 200 `{"status": "ok"}` |
 | Patch budget | differ test on a 322-node tree, one text change | ✅ patch reply **110 B** vs tree reply **31,364 B** = **0.35%** (budget ≤ 10%) |
 | Live check (a) | `zolvane run examples/streaming.py` + httpx SSE + real WebSocket | ✅ subscribed to `/events`, clicked Generate: all 22 `stream` events arrived in order with the accumulated `text` growing word by word, then a `refresh` event; the final `GET tree` stream_output text equals the full answer |
@@ -1004,29 +1035,22 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. Push Phase 10 to `mohsinali629/zolvane` (separate step,
-   maintainer's go-ahead).
-2. **Owner follow-up (Phase 10):** upload the updated
-   `.github/workflows/ci.yml` manually — the connector cannot push
-   workflow files. The update adds the coverage gate to the python
-   job's test step, pins all `actions/*` references by commit SHA,
-   and adds the `browser` and `docker` jobs. (The Phase 8
-   pip-audit `security` job from the previous upload is included
-   and unchanged; Dependabot (`.github/dependabot.yml`, Phase 8)
-   covers version-update PRs for pip, npm and Actions — its
-   Actions PRs will now propose SHA-pinned updates.)
-3. ~~Check the first CI run with the new ci.yml~~ — done: the
-   `browser` job went green (first real-browser verification),
-   and the `docker` job failed on the staged-frontend wheel-build
-   bug recorded in the Phase 10 follow-up milestone. That bug is
-   fixed; re-check the next CI run — only after a green `docker`
-   run may the "Docker is unverified" label be retired.
-4. Keep the coverage gate honest: raise `--cov-fail-under` as
+1. **Phase 11 publish step (maintainer only):** provide a
+   TestPyPI API token and the explicit upload go-ahead; then
+   upload `0.1.0b1` to TestPyPI, verify a fresh-venv install from
+   TestPyPI, and only then — with a second explicit go-ahead —
+   upload to PyPI. Prep is complete (see the Phase 11 milestone);
+   nothing has been uploaded.
+2. Push the Phase 11 prep changes (version bump, CHANGELOG,
+   status docs) to `mohsinali629/zolvane` (separate step,
+   maintainer's go-ahead), and tag `v0.1.0b1` with the release.
+3. Keep the coverage gate honest: raise `--cov-fail-under` as
    coverage improves (next candidate: `server.py`, 84%); never
    lower it silently.
-5. The beta release is Phase 11 in the post-review plan —
-   **only with the maintainer's explicit authorisation**
-   (TestPyPI/PyPI), after the name's legal clearance checks.
+4. Complete the name's legal clearance (registrar, trademark
+   registers, attorney) before any public announcement of the
+   beta; enable GitHub private vulnerability reporting in the
+   repo Settings (`SECURITY.md` depends on it).
 
 Note: `/tmp` in this development environment is a small (512 MB)
 tmpfs. Packaging tests create venvs and isolated build environments,
