@@ -45,15 +45,31 @@ pre-built and ships inside the Python package.
 
 ## Quickstart
 
+> **⚠️ Not on PyPI yet.** Zolvane is pre-alpha and has **not** been
+> published to PyPI, so `pip install zolvane` does not work yet.
+> Install from a checkout of this repository instead — build the
+> wheel and install it (the route end users will eventually get
+> from PyPI), or install the source tree directly for development:
+
 ```bash
-pip install zolvane
+git clone https://github.com/mohsinali629/zolvane
+cd zolvane
+pip install build
+python -m build              # wheel build needs Node.js >= 20 (build-time only)
+pip install dist/*.whl
+# …or, for development: pip install -e ".[dev]"
+```
+
+Once the package is published, installation will simply be
+`pip install zolvane`. Then:
+
+```bash
 zolvane run app.py
 ```
 
-Then open http://127.0.0.1:8000. No Node.js needed — the frontend is
-bundled inside the wheel. (`pip install zolvane` here means installing
-a locally built wheel for now; the package is not on PyPI yet — see
-[Roadmap](docs/ROADMAP.md).)
+Then open http://127.0.0.1:8000. No Node.js needed to *run* an app —
+the frontend is bundled inside the wheel; Node is only needed to
+build the wheel itself (see [Roadmap](docs/ROADMAP.md)).
 
 ```python
 # app.py
@@ -127,6 +143,7 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 pytest
 ruff check src tests
+ruff format --check src tests
 mypy src
 python -m build
 ```
