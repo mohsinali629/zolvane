@@ -166,6 +166,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Wheel build from a staged frontend died on a duplicate path —
+  the Docker build was broken** (found by the CI `docker` job's
+  first run, 2026-12-09): the multi-stage Dockerfile stages the
+  built frontend at `src/zolvane/static/` and runs
+  `pip install .`, and the build hook force-includes that directory
+  into the wheel. But hatchling's package enumeration follows
+  `.gitignore`, and the Dockerfile's COPY set contains neither
+  `.git` nor `.gitignore` — so in the Docker tree the staged files
+  were *also* enumerated as package files, and the wheel build
+  died with `ValueError: A second file is being added to the wheel
+  archive at the same path: zolvane/static/index.html`. The wheel
+  target in `pyproject.toml` now excludes `src/zolvane/static`
+  from enumeration unconditionally (mirroring the sdist target,
+  which already did), so the hook's force-include is the single
+  source of the staged files in any tree. Regression tests in
+  `tests/packaging/test_wheel.py`: a new test builds a wheel from
+  a valid hand-staged frontend in a copied tree with no `.git`
+  *and no `.gitignore`*, with Node off PATH (the Docker
+  condition), and asserts the staged files land in the wheel; the
+  incomplete-staging test now pins its failure to the hook's
+  validation wording ("assets/ directory is missing") and asserts
+  the duplicate-path error is absent, so it cannot pass for the
+  wrong reason. The Dockerfile itself is unchanged and **remains
+  UNVERIFIED** until a CI `docker` run goes green.
 - **Phase 9 hardening batch** (the static findings of the external
   expert panel review of 2026-12-07, addressed test-first — each
   problem was demonstrated against the pre-fix code before fixing):
