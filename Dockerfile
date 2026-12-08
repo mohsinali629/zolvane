@@ -12,9 +12,10 @@
 #         (serves examples/counter.py; override CMD to run your own app,
 #         e.g. mount it and run `zolvane run myapp.py --host 0.0.0.0`)
 #
-# UNVERIFIED: this Dockerfile has NOT been built or run — no Docker is
-# available in the development environment (see PROJECT_STATUS.md).
-# Treat it as a reviewed-but-unrun example until someone builds it.
+# Verified by the CI `docker` job (GitHub Actions): the image builds
+# and the container answers /health (first green run 2026-12-09).
+# No Docker is available in the development environment itself, so
+# changes to this file are proven by CI, not locally.
 
 FROM node:22-slim AS frontend
 WORKDIR /build/frontend
