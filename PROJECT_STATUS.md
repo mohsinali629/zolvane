@@ -40,8 +40,10 @@ take effect only when the maintainer uploads the file** —
 workflow files cannot be pushed by the automation. (First-run
 outcome, recorded in the Phase 10 follow-up milestone below: the
 `browser` job went green; the `docker` job failed on a real
-staged-frontend wheel-build bug, since fixed — the Dockerfile
-keeps its UNVERIFIED label until a `docker` run goes green.)
+staged-frontend wheel-build bug, since fixed — and the follow-up
+CI run on the fixed head (2026-12-09) was fully green across all
+six jobs, so the Dockerfile is verified and its UNVERIFIED label
+is retired.)
 The beta release is Phase 11 in the
 post-review plan and requires the maintainer's explicit
 authorisation.
@@ -714,9 +716,10 @@ authorisation.
   (Dockerfile COPY set, real `frontend/dist` staged, fresh venv,
   `pip install --no-cache-dir .`) installs cleanly and the
   installed server answers `/health` and serves the real
-  frontend. **Docker status: job prepared, first run failed on
-  this bug, fix pushed — awaiting a green CI `docker` run; the
-  Dockerfile keeps its UNVERIFIED label until then.**
+  frontend. **Docker status: the follow-up CI run on the fixed
+  head (08dd08d, 2026-12-09) was fully green — image build +
+  `/health` — so the Dockerfile is verified and its UNVERIFIED
+  label is retired. The compose file itself remains unrun.**
 
 ## Test status
 
@@ -936,15 +939,15 @@ checks use `trust_env=False` / `proxy=None` for their clients.
   request *rate* limiting in the framework. Production deployments
   still need their own auth and rate limiting in front (see
   docs/THREAT_MODEL.md and docs/ARCHITECTURE.md, "Security posture").
-- **Docker is unverified:** the multi-stage `Dockerfile` and
-  `docker-compose.yml` (Phase 5) have never been built or run — no
-  Docker binary exists in the development environment. They are
-  reviewed-but-unrun examples; build the image and run the counter
-  example in it before relying on them. Phase 10 prepared a CI
-  `docker` job (build + `/health` smoke) in ci.yml; its first run
+- **Docker is CI-verified; compose is not run:** the multi-stage
+  `Dockerfile` (Phase 5) is built and smoke-tested by the CI
+  `docker` job (image build + container `/health`); its first run
   failed on a real staged-frontend wheel-build bug (see the
-  Phase 10 follow-up milestone), which is fixed — the label stays
-  until a `docker` run has actually gone green.
+  Phase 10 follow-up milestone), the fix landed, and the follow-up
+  run on 2026-12-09 was fully green. No Docker binary exists in
+  the development environment, so Dockerfile changes are proven by
+  CI, not locally. `docker-compose.yml` itself has never been run
+  and remains a reviewed example.
 - The styled UI requires a built frontend: an installed wheel bundles
   it (Phase 5), but an editable install without a frontend build
   still serves the explanatory placeholder page at `/` (the API
