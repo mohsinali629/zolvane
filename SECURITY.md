@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-Zolvane is in pre-release development (0.1.0.dev0). Until the first stable
-release, only the latest code on the `main` branch is supported with security
-fixes.
+Zolvane is in pre-release development (0.1.0b1, beta). Until the first
+stable release, only the latest code on the `main` branch is supported with
+security fixes.
 
 | Version     | Supported |
 | ----------- | --------- |
-| 0.1.0.dev0  | Yes (main branch only) |
+| 0.1.0b1     | Yes (main branch only) |
 | < 0.1       | No        |
 
 ## Reporting a vulnerability
