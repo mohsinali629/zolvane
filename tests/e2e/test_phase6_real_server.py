@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 
-httpx = pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx2")
 websockets = pytest.importorskip("websockets")
 websockets_sync = pytest.importorskip("websockets.sync.client")
 
