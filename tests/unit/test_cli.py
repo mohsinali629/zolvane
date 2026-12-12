@@ -14,8 +14,8 @@ poll loop, and the ``__main__`` guard.
 
 import os
 import re
-import runpy
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 import uvicorn
 
-from zolvane import cli
+from zolvane import __version__, cli
 from zolvane.cli import (
     _RELOAD_APP_ENV,
     _open_browser_when_ready,
@@ -203,14 +203,19 @@ def test_main_uvicorn_oserror_exits_one(monkeypatch, capsys) -> None:  # type: i
 
 def test_main_guard_runs_module() -> None:
     # `python -m zolvane.cli --version` executes the __main__ guard.
-    argv = sys.argv
-    sys.argv = ["zolvane", "--version"]
-    try:
-        with pytest.raises(SystemExit) as excinfo:
-            runpy.run_module("zolvane.cli", run_name="__main__")
-    finally:
-        sys.argv = argv
-    assert excinfo.value.code == 0
+    # A subprocess is used deliberately: runpy in-process re-executes
+    # a module that is already in sys.modules (imported above), which
+    # raises a RuntimeWarning — and a real interpreter invocation is
+    # the stronger proof of the guard anyway.
+    result = subprocess.run(
+        [sys.executable, "-m", "zolvane.cli", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == f"zolvane {__version__}"
+    assert result.stderr == ""
 
 
 # -- Phase 10: the --reload ASGI factory ---------------------------------------
