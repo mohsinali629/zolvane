@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b2] - 2026-12-12
+
+Release-credibility batch after the 12 December expert panel
+re-review (8.5/10): documentation, package metadata and test-suite
+warnings. No framework behaviour changes.
+
+### Changed
+
+- **README truth pass:** the README (also the package long
+  description) no longer contradicts the beta — the "pre-alpha / not
+  on PyPI yet" quickstart warning is replaced by the working
+  TestPyPI install command, and the limitations section now
+  describes the real beta (single worker and in-memory state,
+  bearer session credentials with no built-in auth, Dockerfile and
+  browser smoke CI-verified, `docker-compose.yml` itself unrun,
+  Python 3.10–3.14 tested, name clearance pending). The same
+  alignment was applied to `docs/GUIDE.md`, `docs/DEPLOYMENT.md`,
+  `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` (dated historical
+  status notes untouched).
+- **Classifier:** `Development Status :: 2 - Pre-Alpha` →
+  `Development Status :: 4 - Beta`, matching the published beta.
+- **Dev extras:** `httpx` → `httpx2` (starlette.testclient
+  deprecated httpx in favour of httpx2); the test suite and
+  benchmark now import httpx2.
+- **Python 3.14 verified:** the full suite passes on CPython 3.14
+  (286 passed, 7 skipped; all dependencies install from wheels);
+  the 3.14 classifier is added and a CI matrix entry is prepared
+  for the maintainer's workflow upload.
+
+### Fixed
+
+- **Test-suite warnings eliminated:** the `zolvane.cli`
+  RuntimeWarning in `test_main_guard_runs_module` (the `__main__`
+  guard is now proven by a real `python -m zolvane.cli` subprocess
+  instead of in-process runpy re-execution) and the
+  StarletteDeprecationWarning from `starlette.testclient` using
+  httpx (fixed by the httpx2 migration above), and a tarfile
+  extraction DeprecationWarning in the packaging tests (explicit
+  PEP 706 `filter="data"`). The suite now runs with an empty
+  warnings summary.
+
 ## [0.1.0b1] - 2026-12-09
 
 ### Added
