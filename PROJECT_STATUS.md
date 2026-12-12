@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-09 (Phase 11 — 0.1.0b1 published to TestPyPI and install-verified; PyPI pending)_
+_Last updated: 2026-12-12 (Batch A — 0.1.0b2 prepared: README/docs truth pass, Beta classifier, zero test warnings, Python 3.14 verified; b2 not yet published, PyPI pending)_
 
 ## Current phase
 
@@ -54,6 +54,20 @@ https://test.pypi.org/project/zolvane/0.1.0b1/) and a fresh-venv
 install from TestPyPI passed the serve smoke (Node unreachable:
 `/health` OK, real frontend at `/`). **PyPI has not been
 uploaded** — it awaits a second, separate maintainer go-ahead.
+**Batch A — release credibility** (2026-12-12, after the expert
+panel re-review scored the beta 8.5/10 and flagged the README as
+contradicting the beta status; see the Batch A milestone below):
+version bumped to **`0.1.0b2`**; README/docs truth pass (working
+TestPyPI install command first, limitations describe the real
+beta); classifier `2 - Pre-Alpha` → `4 - Beta`; both test-suite
+warnings eliminated (plus a tarfile warning in the packaging
+tests); dev extras migrated `httpx` → `httpx2`; **Python 3.14
+verified** (full suite green on CPython 3.14.10, all dependencies
+from wheels) with a prepared ci.yml (3.14 matrix entry + packaging
+job httpx2 fix) awaiting the maintainer's upload. **b2 is prepared
+and verified locally, not published**: TestPyPI still serves b1,
+PyPI still pending. No functional changes in b2 (docs, metadata,
+test-suite and a coverage-pragma comment only).
 
 ## Completed milestones
 
@@ -761,31 +775,90 @@ uploaded** — it awaits a second, separate maintainer go-ahead.
   with Node unreachable. PyPI upload still pending a second
   separate go-ahead.
 
+- **Batch A — release credibility (2026-12-12):** triggered by the
+  expert panel re-review (8.5/10, up from 7.5) whose top finding
+  was a stale, contradictory README. Done: (1) **README truth
+  pass** — beta status, working TestPyPI install command first
+  (plain `pip install zolvane` noted as arriving with the PyPI
+  release), limitations rewritten for the real beta (single
+  worker/in-memory state, bearer session credentials, no built-in
+  auth, Dockerfile + browser smoke CI-verified, compose file
+  unrun, Python 3.10–3.14 tested, name clearance pending); the
+  same alignment in `docs/GUIDE.md`, `docs/DEPLOYMENT.md` (which
+  still claimed session creation was uncapped and Phase 6 work),
+  `docs/ARCHITECTURE.md`, and a dated status note appended to
+  `docs/ROADMAP.md`. Historical records (ADRs, old CHANGELOG
+  sections, dated roadmap/status notes) untouched. (2)
+  **Classifier** `Development Status :: 2 - Pre-Alpha` →
+  `4 - Beta`; Python 3.14 classifier added. (3) **Warnings to
+  zero** — the `zolvane.cli` RuntimeWarning (the `__main__` guard
+  test now runs `python -m zolvane.cli --version` in a subprocess;
+  the guard line carries a justified coverage pragma), the
+  StarletteDeprecationWarning from `starlette.testclient` (dev
+  extras and all test/benchmark imports migrated `httpx` →
+  `httpx2`), and a tarfile extraction DeprecationWarning in the
+  packaging tests (PEP 706 `filter="data"`). Full runs on 3.12 and
+  3.10.22 show an **empty warnings summary**. (4) **npm audit**
+  could not run in this environment either — the registry audit
+  endpoint returns 403 `policy_denied` through the sandbox proxy,
+  the same block the panel hit; frontend dependency vulnerability
+  status remains **unknown**, not clean (lockfile-pinned;
+  Dependabot configured). No frontend dependency or lockfile
+  change was made. (5) **Version `0.1.0b2`** in `pyproject.toml` +
+  `src/zolvane/__init__.py` (verified agreeing); CHANGELOG
+  `## [0.1.0b2] - 2026-12-12` sectioned; release notes at
+  `~/workspace/your_files/ZOLVANE_0.1.0b2_RELEASE_NOTES.md`.
+  Artifacts: `zolvane-0.1.0b2-py3-none-any.whl` (141,479 B,
+  sha256
+  `316337d7ffb181698f010789f303dce5e359ce790e80b053ffb98e693682c191`)
+  and `zolvane-0.1.0b2.tar.gz` (304,401 B, sha256
+  `297ca34217ac6d632238e670dd0ba9ba70caf5d02e4e8a2f341da3d20debef6e`);
+  `twine check` PASSED on both; wheel METADATA verified (Beta +
+  3.10–3.14 classifiers, long description carries the TestPyPI
+  command, no "pre-alpha"/"unverified" text; runtime
+  `Requires-Dist` unchanged, httpx2 dev-extra only). (6)
+  **Python 3.14 verified**: CPython 3.14.10 (uv) with dev extras —
+  every dependency, including compiled uvloop/httptools/
+  watchfiles/websockets, installed from wheels; full suite
+  **286 passed, 7 skipped**, no warnings. Prepared ci.yml (local
+  tree + `~/workspace/your_files/ci.yml` for the maintainer's
+  manual upload): 3.14 added to the Python matrix, packaging job
+  install line `httpx` → `httpx2` (**required** — without it the
+  packaging tests would silently skip in CI now that they import
+  httpx2), stale browser/docker job comments refreshed. Battery:
+  **286 passed, 7 skipped** on 3.12, 3.10.22 and 3.14.10;
+  coverage **91.10%** (gate 90) on 3.12/3.10, `cli.py` 100%;
+  packaging **7 passed**; vitest **49 passed**; ruff/format/mypy
+  strict/tsc/eslint clean; fresh-venv install of the b2 wheel
+  with Node off PATH serves the counter (`/health` OK, real
+  frontend). **Status: b2 prepared, NOT published** — publishing
+  to TestPyPI and then PyPI each await the maintainer's go-ahead.
+
 ## Test status
 
-Verified locally on 2026-12-09 (Python 3.12.3 and CPython 3.10.22, Node v24.22.1, npm 10.9.4):
+Verified locally on 2026-12-12 (Python 3.12.3, CPython 3.10.22 and CPython 3.14.10, Node v24.22.1, npm 10.9.4):
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **286 passed, 7 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 7 skipped are the gated packaging tests, run separately — the count grew by one with the Phase 10 follow-up's staged-frontend regression test). Same totals on Python 3.10.22 |
-| Coverage | `pytest --cov=zolvane --cov-report=term-missing` (Python 3.12) | ✅ **91% total** (1,507 statements, 134 missed; Phase 10 baseline was 88% / 174 missed). Per file: `cli.py` **100%** (was 68%), `app.py` 95%, `differ.py` 97%, `session.py` 98%, `validators.py` 91%, `server.py` 84%, `__init__.py` 100%. CI gate `--cov-fail-under=90` passes locally (91.11%) |
-| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly — now pinned to the validation wording; **valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node** (Phase 10 follow-up regression test); sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Re-run in full with the staged-frontend fix, 2026-12-09 |
+| Python tests | `pytest` | ✅ **286 passed, 7 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 7 skipped are the gated packaging tests, run separately — the count grew by one with the Phase 10 follow-up's staged-frontend regression test). Same totals on Python 3.10.22 and CPython 3.14.10 (Batch A). **Zero warnings** — empty warnings summary on 3.12 and 3.10 (Batch A: guard-test RuntimeWarning, Starlette httpx deprecation and packaging tarfile warning all fixed at the root) |
+| Coverage | `pytest --cov=zolvane --cov-report=term-missing` (Python 3.12) | ✅ **91% total** (1,506 statements, 134 missed; Phase 10 baseline was 88% / 174 missed). Per file: `cli.py` **100%** (was 68%; the `__main__` guard line is subprocess-covered and pragma-annotated since Batch A), `app.py` 95%, `differ.py` 97%, `session.py` 98%, `validators.py` 91%, `server.py` 84%, `__init__.py` 100%. CI gate `--cov-fail-under=90` passes locally (91.10% on 3.12 and 3.10) |
+| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly — now pinned to the validation wording; **valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node** (Phase 10 follow-up regression test); sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Re-run in full for Batch A, 2026-12-12, warning-free |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
 | Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
-| Build | `python -m build` | ✅ wheel + sdist built for 0.1.0b1 (`zolvane-0.1.0b1-py3-none-any.whl`, `zolvane-0.1.0b1.tar.gz`); `twine check` PASSED on both |
+| Build | `python -m build` | ✅ wheel + sdist built for 0.1.0b2 (`zolvane-0.1.0b2-py3-none-any.whl`, `zolvane-0.1.0b2.tar.gz`); `twine check` PASSED on both |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
 | Frontend tests | `npx vitest run` | ✅ **49 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11 + Phase 9 5) |
 | Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 141,188 B + sdist 301,765 B at version 0.1.0b1 (Phase 11 rebuild; the sdist byte count drifts a few bytes between builds in the gzip layer — the wheel figure is exact, and a wheel rebuilt from the sdist is byte-identical to the direct wheel); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. Phase 10 METADATA check: runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `pytest-cov>=5.0` appears only under `extra == 'dev'` |
+| Wheel build | `python -m build` | ✅ wheel 141,479 B + sdist 304,401 B at version 0.1.0b2 (Batch A; the sdist byte count drifts a few bytes between builds in the gzip layer); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. METADATA verified: `Development Status :: 4 - Beta`, Python 3.10–3.14 classifiers, long description carries the TestPyPI install command with no stale pre-alpha/unverified text; runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `httpx2`/`pytest-cov` appear only under `extra == 'dev'` |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
 | Wheel from sdist | unpack sdist, `python -m build --wheel` | ✅ contains `zolvane/static/index.html` + JS/CSS assets |
 | CLI `--reload` | real server, edit app file | ✅ serves, then picks up the edit (heading changes `Version one` → `Version two`) without a restart |
 | CLI port-in-use | second server on the same port | ✅ exits 1 with "already in use" |
-| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0b1` (verified from the installed 0.1.0b1 wheel) |
+| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0b2` (verified from the installed 0.1.0b2 wheel; `python -m zolvane.cli --version` proven by subprocess test since Batch A) |
 | Health check | `GET /health` | ✅ 200 `{"status": "ok"}` |
 | Patch budget | differ test on a 322-node tree, one text change | ✅ patch reply **110 B** vs tree reply **31,364 B** = **0.35%** (budget ≤ 10%) |
 | Live check (a) | `zolvane run examples/streaming.py` + httpx SSE + real WebSocket | ✅ subscribed to `/events`, clicked Generate: all 22 `stream` events arrived in order with the accumulated `text` growing word by word, then a `refresh` event; the final `GET tree` stream_output text equals the full answer |
@@ -1044,13 +1117,17 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Phase 11 PyPI step (maintainer only):** TestPyPI is done
-   (uploaded and install-verified 2026-12-09). Uploading the same
-   artifacts to real PyPI needs a second explicit go-ahead and a
-   pypi.org API token (a separate account from TestPyPI).
-2. Push the Phase 11 prep changes (version bump, CHANGELOG,
-   status docs) to `mohsinali629/zolvane` (separate step,
-   maintainer's go-ahead), and tag `v0.1.0b1` with the release.
+1. **Publish 0.1.0b2 (maintainer only):** Batch A artifacts are
+   built and verified locally (see the Batch A milestone).
+   Publishing b2 to TestPyPI, and then to real PyPI (pypi.org API
+   token — a separate account from TestPyPI), each need the
+   maintainer's explicit go-ahead. TestPyPI currently serves b1.
+2. Push the Batch A changes to `mohsinali629/zolvane` and upload
+   the prepared `.github/workflows/ci.yml` (copy at
+   `~/workspace/your_files/ci.yml`) — **required before the next
+   CI run**: the packaging job must install `httpx2` or its tests
+   silently skip, and the Python matrix gains 3.14. Tag the
+   release once published.
 3. Keep the coverage gate honest: raise `--cov-fail-under` as
    coverage improves (next candidate: `server.py`, 84%); never
    lower it silently.
