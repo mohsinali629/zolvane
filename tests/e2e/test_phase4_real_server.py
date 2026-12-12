@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-httpx = pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx2")
 websockets_sync = pytest.importorskip("websockets.sync.client")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
