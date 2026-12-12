@@ -9,9 +9,11 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** beta (`0.1.0b1`). Phases 1–10 are complete: runtime,
-> components, forms, streaming, packaging, hardening, documentation, and
-> quality gates. The package is **not on PyPI yet** — see
+> **Status:** beta, published on
+> [TestPyPI](https://test.pypi.org/project/zolvane/); the PyPI
+> release follows. Current version `0.1.0b2`. Runtime, components,
+> forms, streaming, packaging,
+> hardening, documentation, and quality gates are complete — see
 > [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
 
 ## Features
@@ -45,11 +47,18 @@ pre-built and ships inside the Python package.
 
 ## Quickstart
 
-> **⚠️ Not on PyPI yet.** Zolvane is pre-alpha and has **not** been
-> published to PyPI, so `pip install zolvane` does not work yet.
-> Install from a checkout of this repository instead — build the
-> wheel and install it (the route end users will eventually get
-> from PyPI), or install the source tree directly for development:
+Zolvane is in beta on TestPyPI. Install it with:
+
+```bash
+pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
+```
+
+(The `--extra-index-url` is needed because Zolvane's dependencies
+live on PyPI, not TestPyPI. Plain `pip install zolvane` arrives
+with the PyPI release.)
+
+From a source checkout instead — for framework development, or to
+build the wheel yourself:
 
 ```bash
 git clone https://github.com/mohsinali629/zolvane
@@ -60,8 +69,7 @@ pip install dist/*.whl
 # …or, for development: pip install -e ".[dev]"
 ```
 
-Once the package is published, installation will simply be
-`pip install zolvane`. Then:
+Then write an app and run it:
 
 ```bash
 zolvane run app.py
@@ -111,11 +119,13 @@ the single-worker limitation and the health check (`GET /health`).
 
 ## Limitations, honestly
 
-- **Single worker only.** Sessions are in-process memory: no
-  multi-worker serving, and sessions are lost on restart.
-- **Sessions are bearer capabilities** — a session id is the
-  credential; there is no built-in user authentication. Put your own
-  auth and rate limiting in front of public deployments
+- **Single worker only, in-memory state.** Sessions, uploads and
+  stream buffers live in process memory: no multi-worker serving,
+  and all of it is lost on restart. This is by design for now — a
+  pluggable session store is the planned unlock.
+- **Sessions are bearer credentials** — possession of the session id
+  is the credential; there is **no built-in user authentication**.
+  Put your own auth and rate limiting in front of public deployments
   ([threat model](docs/THREAT_MODEL.md)).
 - **No stream-buffer reset API** — stream buffers accumulate per key
   for the session's life; apps that need a fresh region per exchange
@@ -123,15 +133,19 @@ the single-worker limitation and the health check (`GET /health`).
   this).
 - **No radio-group component** — `select` is the single-choice
   input.
-- **Not yet browser-tested end to end.** The test matrix covers the
-  protocol, the renderer (jsdom) and real-server HTTP/WebSocket/SSE
-  flows, but no browser/Playwright exists in the development
-  environment, so a real-browser E2E run remains open — it is not
-  claimed anywhere.
-- **The Docker example is unverified** (no Docker in the development
-  environment); build and run it before relying on it.
-- **Not on PyPI yet**, and the name has not had legal/trademark
-  clearance.
+- **Verified in CI, not locally.** The Dockerfile (image build +
+  `/health` smoke) and a real-browser smoke (Playwright/Chromium
+  against the packaged wheel) run in GitHub Actions; neither Docker
+  nor a browser exists in the development environment.
+  `docker-compose.yml` itself has not been run — treat it as a
+  reviewed example.
+- **Python 3.10–3.14** are tested (3.10–3.13 in CI; 3.14 verified
+  against the full suite and joining the CI matrix). Newer
+  interpreters may work but are not yet tested.
+- **Beta, and the name is not cleared yet.** Zolvane is on TestPyPI
+  and the PyPI release follows; the name has not had
+  legal/trademark clearance, so the beta is published without a
+  public announcement.
 
 ## Development setup
 
