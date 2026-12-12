@@ -16,22 +16,26 @@ yet, so:
 - **Do not load-balance across replicas** unless you accept that a
   user pinned to a different replica loses their session (sticky
   sessions would paper over it, but a replica restart still loses
-  state). Multi-worker / multi-replica support needs an external
-  session store — out of scope for the MVP, tracked for Phase 6.
+  state). Multi-worker / multi-replica support needs a pluggable
+  session store, which is the planned unlock — not built yet.
 - **Sessions are not persisted across restarts.** A restart or
   redeploy ends every open session; users reload and start a fresh one.
-- **Session creation is unauthenticated and uncapped in v1.** Anyone
-  who can reach the server can create sessions. Put your own
-  authentication and rate limiting in front of Zolvane in production
-  (see "In front of the server" below); a creation cap / rate limit is
-  Phase 6 work.
+- **Session creation is unauthenticated, but capped.** Anyone who
+  can reach the server can create sessions; server-enforced caps
+  bound the damage (live-session cap, per-client session limit,
+  upload and stream quotas — see the `App(...)` options in
+  [API.md](API.md)). There is still no built-in user authentication:
+  put your own auth and rate limiting in front of Zolvane in
+  production (see "In front of the server" below).
 
 ## Option A — run it directly
 
-The simplest deployment: install the wheel and run the CLI.
+The simplest deployment: install the package and run the CLI.
+Zolvane is in beta on TestPyPI (plain `pip install zolvane` arrives
+with the PyPI release):
 
 ```bash
-pip install zolvane
+pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
 zolvane run app.py --host 0.0.0.0 --port 8000
 ```
 
@@ -142,14 +146,18 @@ curl -f http://127.0.0.1:8000/health
 
 ## In front of the server
 
-Until Phase 6 adds a session-creation cap and rate limiting, production
-deployments should put their own controls in front of Zolvane:
+The server enforces resource caps (live sessions, per-client
+session limit, upload bytes, stream size/concurrency), but
+authentication and network rate limiting remain deployer
+responsibilities. Production deployments should put their own
+controls in front of Zolvane:
 
 - **Authentication** at the proxy (or in front of the proxy) if the
-  app is not meant to be public — v1 has no built-in auth, and a
-  session id is a bearer token: whoever holds it owns the session.
+  app is not meant to be public — there is no built-in user auth,
+  and a session id is a bearer credential: whoever holds it owns
+  the session.
 - **Rate limiting** on `POST /api/sessions` at the proxy, to bound
-  session creation.
+  session creation from any single source.
 - **TLS** terminated at the proxy (Option B); `zolvane run` itself
   serves plain HTTP.
 
