@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -39,7 +39,7 @@ jobs:
         run: mypy src
 
       # Coverage gate (Phase 10): the floor was set at 90 when the
-      # measured total was 91.11% (see pyproject.toml [tool.coverage]
+      # measured total was 91.10% (see pyproject.toml [tool.coverage]
       # and PROJECT_STATUS.md). Raise it as coverage improves; never
       # lower it silently.
       - name: Test (pytest, with coverage gate)
@@ -118,7 +118,7 @@ jobs:
       - name: Install build + test deps
         run: |
           python -m pip install --upgrade pip
-          pip install build pytest httpx websockets
+          pip install build pytest httpx2 websockets
 
       # Node is needed HERE, to build the wheel (the hatch build hook
       # compiles the frontend). The packaging tests then install that
@@ -155,11 +155,11 @@ jobs:
         run: pip-audit --skip-editable
 
   # Real-browser smoke test (Phase 10). The development environment
-  # has no browser, so this job is where the packaged wheel is first
+  # has no browser, so this job is where the packaged wheel is
   # exercised in a real Chromium: it serves examples/counter.py from
   # a clean venv install of the built wheel and runs
-  # tests/browser/smoke_counter.py against it. Prepared in Phase 10;
-  # its first CI run is the verification — see PROJECT_STATUS.md.
+  # tests/browser/smoke_counter.py against it. First green run
+  # 2026-12-09 — see PROJECT_STATUS.md.
   browser:
     name: Browser smoke (Playwright, packaged wheel)
     runs-on: ubuntu-latest
@@ -211,11 +211,11 @@ jobs:
         if: always()
         run: kill $(cat /tmp/zolvane-server.pid) || true
 
-  # Docker verification (Phase 10). The Dockerfile has been labelled
-  # UNVERIFIED since Phase 5 because the development environment has
-  # no Docker; this job builds the image and smoke-tests /health so
-  # the label can be retired once the job has actually run green.
-  # Until then the label stays — see PROJECT_STATUS.md.
+  # Docker verification (Phase 10). The development environment has
+  # no Docker, so this job builds the image and smoke-tests /health;
+  # it is the standing proof for the Dockerfile (first green run
+  # 2026-12-09, when the UNVERIFIED label was retired — see
+  # PROJECT_STATUS.md). docker-compose.yml itself remains unrun.
   docker:
     name: Docker (build + /health smoke)
     runs-on: ubuntu-latest
