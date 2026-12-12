@@ -189,3 +189,12 @@ release notes, feedback channel.
 
 **Acceptance criteria:** beta published only after explicit authorisation;
 known limitations documented, including the single-worker limitation.
+
+**Status note (2026-12-12):** the road was replanned after the
+7 December expert panel review — Phase 8 became the confirmed-fix
+batch, Phase 9 the hardening batch, Phase 10 quality gates, and
+Phase 11 the release track. The beta (`0.1.0b1`) was published to
+TestPyPI on 2026-12-09 with the maintainer's explicit authorisation
+and install-verified from TestPyPI; the PyPI release is still
+pending a second, separate go-ahead. Current state lives in
+PROJECT_STATUS.md.
