@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zolvane"
-version = "0.1.0b1"
+version = "0.1.0b2"
 description = "Python-first web UI framework — build beautiful interactive web apps in pure Python"
 readme = "README.md"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["web", "ui", "framework", "dashboard", "reactive"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: User Interfaces",
 ]
@@ -39,7 +40,9 @@ dev = [
     "ruff>=0.4",
     "mypy>=1.10",
     "build>=1.2",
-    "httpx>=0.27",
+    # httpx2 (not httpx): starlette.testclient deprecated httpx in
+    # favour of httpx2 and warns on import when only httpx is present.
+    "httpx2>=2.0",
     "websockets>=12.0",
 ]
 
