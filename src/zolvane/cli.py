@@ -259,4 +259,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Covered by test_main_guard_runs_module, which runs
+    # `python -m zolvane.cli` in a subprocess (in-process runpy
+    # re-execution of an already-imported module warns).
+    raise SystemExit(main())  # pragma: no cover
