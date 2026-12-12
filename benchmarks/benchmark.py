@@ -88,7 +88,7 @@ def find_button_id(tree: dict[str, Any]) -> str:
 
 class Server:
     def __init__(self) -> None:
-        import httpx
+        import httpx2 as httpx
 
         self.port = free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
