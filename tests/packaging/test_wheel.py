@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-httpx = pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx2")
 websockets_sync = pytest.importorskip("websockets.sync.client")
 
 pytestmark = pytest.mark.skipif(
@@ -256,7 +256,9 @@ def test_wheel_built_from_sdist_contains_frontend(tmp_path: Path) -> None:
     extracted = tmp_path / "extracted"
     extracted.mkdir()
     with tarfile.open(tarball) as tf:
-        tf.extractall(extracted)
+        # filter="data": explicit safe extraction (PEP 706); without
+        # it, tarfile warns and Python 3.14 changes the default.
+        tf.extractall(extracted, filter="data")
     source_dir = next(extracted.iterdir())
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
