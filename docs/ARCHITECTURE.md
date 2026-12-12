@@ -333,11 +333,12 @@ in sync with Python-side component state over a persistent connection.
   liveness check for proxies, systemd and Docker; it answers even
   without a built frontend and says nothing about session health.
 - **Deployment.** Single-worker only (see `docs/DEPLOYMENT.md`):
-  one process, no replica load-balancing, sessions lost on restart,
-  auth/rate-limiting in front until Phase 6. A multi-stage Dockerfile
-  + `docker-compose.yml` are included but **unverified** (no Docker in
-  the development environment) — they must be built and run before
-  anyone relies on them, and CI has no Docker job until then.
+  one process, no replica load-balancing, sessions lost on restart.
+  Resource caps are server-enforced (Phase 6/9); authentication and
+  network rate limiting stay in front of the server, by design. A
+  multi-stage Dockerfile is verified by the CI `docker` job (image
+  build + `/health` smoke); `docker-compose.yml` itself has not
+  been run (no Docker in the development environment).
 - **Packaging tests.** `tests/packaging/test_wheel.py` (gated behind
   `ZOLVANE_PACKAGING_TESTS=1`; slow — real builds): the wheel
   contains the frontend; a wheel build without Node fails loudly; the
