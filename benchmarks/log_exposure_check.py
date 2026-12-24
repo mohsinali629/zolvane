@@ -10,14 +10,24 @@ line containing either ID, with the ID itself replaced by a marker
 so this script's own output is safe to paste into a report.
 
 Session IDs are bearer credentials (possession = access), so any
-appearance in logs is an exposure to fix (M1b), not a curiosity.
+appearance in logs is an exposure, not a curiosity. M0-lite
+confirmed the exposure in uvicorn's default access log; M1b fixed
+it with a redaction filter installed by ``create_app`` (see
+``src/zolvane/_log_redaction.py``). This script now gates on the
+fixed state.
+
+Boundary: it inspects only logs the framework controls (uvicorn
+access/error + app logger, as printed by the CLI server). A reverse
+proxy's own access log still sees the raw path; that stays a
+documented boundary (docs/THREAT_MODEL.md), not something this
+check can see or claim fixed.
 
 Usage (from the repository root, dev environment installed)::
 
     python benchmarks/log_exposure_check.py
 
-Exit code 0 always: this is a measurement, not a gate. The M1b fix
-should turn the counts below to zero and can then assert on them.
+Exit code 0 when neither ID appears in the captured log, 1 if the
+exposure regresses.
 """
 
 from __future__ import annotations
@@ -135,12 +145,23 @@ def main() -> int:
     for label, status in statuses:
         print(f"  {label}: {status}")
     print(f"\nServer output: {len(output.splitlines())} lines captured")
+    exposed = False
     for label, needle in (("real test session ID", session_id), ("synthetic ID", SYNTHETIC_ID)):
         hits = [line for line in output.splitlines() if needle and needle in line]
+        exposed = exposed or bool(hits)
         print(f"\n{label}: appears in {len(hits)} log line(s)")
         for line in hits:
             print(f"  {line.replace(needle, '<SESSION_ID>')}")
-    return 0
+    redacted = [line for line in output.splitlines() if "<redacted>" in line]
+    print(f"\nRedacted access-log lines (utility preserved): {len(redacted)}")
+    for line in redacted:
+        print(f"  {line}")
+    print(
+        "\nFAIL: session ID exposure in framework logs"
+        if exposed
+        else "\nOK: no session ID in framework logs"
+    )
+    return 1 if exposed else 0
 
 
 if __name__ == "__main__":

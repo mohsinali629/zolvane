@@ -74,9 +74,14 @@ Consequences, stated plainly:
 
 - A leaked session id is a leaked session, until it idle-expires
   (30 minutes by default). Treat ids like credentials.
-- Ids travel in API/WebSocket/SSE **URLs**, so they will appear in
-  server and proxy logs. Protect those logs accordingly, and never
-  share a URL containing a session id.
+- Ids travel in API/WebSocket/SSE **URLs**. The framework redacts
+  them from the logs it controls (M1b): uvicorn access/error logs
+  show `/api/sessions/<redacted>/...` and `/ws/<redacted>`, and app
+  log lines carry a short hash tag (`sess:xxxxxxxx`) instead of
+  the id. Logs outside the framework's control — reverse-proxy
+  access logs, hosting-platform request logs — still see the raw
+  path; protect those accordingly, and never share a URL
+  containing a session id.
 - The bundled frontend keeps the id in `sessionStorage` (dies with
   the tab), not `localStorage`, and never puts it in the page URL.
 - Guessing is not a viable attack (256-bit random ids, and lookups

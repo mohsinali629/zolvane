@@ -169,6 +169,7 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from zolvane._log_redaction import install_log_redaction, session_correlation_id
 from zolvane.app import App
 from zolvane.differ import diff_trees
 from zolvane.session import Session, SessionStore
@@ -865,6 +866,9 @@ def create_app(
     :class:`SecurityHeadersMiddleware` (Phase 6), so every HTTP
     response carries the security headers.
     """
+    # M1b: session ids are bearer credentials in request paths;
+    # keep them out of uvicorn/app logs (see _log_redaction).
+    install_log_redaction()
     store = session_store if session_store is not None else SessionStore()
     dist = frontend_dist if frontend_dist is not None else _discover_frontend_dist()
 
@@ -956,7 +960,10 @@ def create_app(
                 # producer and make room for a terminal error item
                 # so the consumer wakes and ends the stream.
                 stop.set()
-                logger.error("stream queue overflow for session %s; ending the stream", session.id)
+                logger.error(
+                    "stream queue overflow for session %s; ending the stream",
+                    session_correlation_id(session.id),
+                )
                 with contextlib.suppress(asyncio.QueueEmpty):
                     queue.get_nowait()
                 queue.put_nowait(("error", None))
@@ -978,7 +985,9 @@ def create_app(
                         return
                     loop.call_soon_threadsafe(_offer, ("chunk", chunk))
             except Exception:
-                logger.exception("stream generator failed for session %s", session.id)
+                logger.exception(
+                    "stream generator failed for session %s", session_correlation_id(session.id)
+                )
                 loop.call_soon_threadsafe(_offer, ("error", None))
             else:
                 loop.call_soon_threadsafe(_offer, ("done", None))
@@ -987,7 +996,11 @@ def create_app(
             if not task.cancelled():
                 exc = task.exception()
                 if exc is not None:
-                    logger.error("stream producer failed for session %s: %r", session.id, exc)
+                    logger.error(
+                        "stream producer failed for session %s: %r",
+                        session_correlation_id(session.id),
+                        exc,
+                    )
 
         producer = asyncio.ensure_future(asyncio.to_thread(produce))
         failure: str | None = None
@@ -1035,7 +1048,9 @@ def create_app(
                 try:
                     await producer
                 except Exception:
-                    logger.exception("stream producer failed for session %s", session.id)
+                    logger.exception(
+                        "stream producer failed for session %s", session_correlation_id(session.id)
+                    )
             else:
                 # The stream was cut short (buffer cap): the producer
                 # thread stops at the next chunk boundary; don't block
@@ -1053,7 +1068,10 @@ def create_app(
             try:
                 zolvane_app.render(session)
             except Exception:
-                logger.exception("error re-rendering after stream for session %s", session.id)
+                logger.exception(
+                    "error re-rendering after stream for session %s",
+                    session_correlation_id(session.id),
+                )
             session.touch()
         if failure is not None:
             # Failure must be VISIBLE (Phase 4 review fix): subscribers
@@ -1353,7 +1371,9 @@ def create_app(
         try:
             zolvane_app.render(session)
         except Exception:
-            logger.exception("error re-rendering after upload for session %s", session.id)
+            logger.exception(
+                "error re-rendering after upload for session %s", session_correlation_id(session.id)
+            )
             return JSONResponse({"error": "internal error after upload"}, status_code=500)
         return JSONResponse({"ok": True, "file": metadata})
 
@@ -1480,7 +1500,10 @@ def create_app(
                 except Exception:
                     # Handler/builder bug: log the traceback server-side,
                     # answer generically, keep the connection alive.
-                    logger.exception("error while handling event for session %s", session_id)
+                    logger.exception(
+                        "error while handling event for session %s",
+                        session_correlation_id(session_id),
+                    )
                     await websocket.send_json(
                         {
                             "type": "error",

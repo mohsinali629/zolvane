@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Log redaction (M1b):** session ids are bearer credentials sent
+  in API/WebSocket/SSE request paths, and uvicorn's default access
+  log printed them in full on every ID-bearing route; app error
+  lines also included the raw id. `create_app` now installs a
+  redaction filter on the uvicorn access/error and app loggers
+  (paths log as `/api/sessions/<redacted>/...`, `/ws/<redacted>`,
+  method/status preserved) and app lines carry a short correlation
+  tag (`sess:xxxxxxxx`) instead of the id. Covers the CLI and
+  embedded use; no public API change. Reverse-proxy logs remain
+  outside framework control and still see the raw path — see
+  `docs/THREAT_MODEL.md`.
 - **Docs truthfulness:** README/GUIDE now state plainly that
   `0.1.0b1` is the version on TestPyPI today and `0.1.0b2` is
   prepared but not yet published; GUIDE no longer claims the

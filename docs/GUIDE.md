@@ -177,10 +177,15 @@ def profile(page: ui.Page) -> None:
 - A session id is a **bearer capability**: whoever holds it owns the
   session. The frontend keeps it in the browser's `sessionStorage`,
   so it does not appear in the page URL — but it is sent in API,
-  WebSocket and SSE request paths, which means default server access
-  logs will contain it. Treat logs as credential-bearing, and the id
-  itself like a credential: anyone who obtains it can take over the
-  session. See [THREAT_MODEL.md](THREAT_MODEL.md).
+  WebSocket and SSE request paths. The framework redacts it from
+  the logs it controls (uvicorn access/error logs show
+  `/api/sessions/<redacted>/...` and `/ws/<redacted>`; app log
+  lines carry a short correlation tag instead of the id). Logs
+  outside the framework's control — a reverse proxy's access log,
+  for example — still see the raw path, so protect those, and
+  treat the id itself like a credential: anyone who obtains it
+  can take over the session. See
+  [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ### Inputs and the return-value model
 

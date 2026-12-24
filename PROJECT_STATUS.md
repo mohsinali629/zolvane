@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M0-lite baseline evidence + docs truthfulness fixes; b2 still not published, PyPI pending)_
+_Last updated: 2026-12-25 (M1b log redaction; b2 still not published, PyPI pending)_
 
 ## Current phase
 
@@ -852,6 +852,20 @@ test-suite and a coverage-pragma comment only).
   the same change: README/GUIDE state b1 is on TestPyPI today, b2
   prepared-not-published; GUIDE session-id URL claim corrected.
   Suite: **292 passed, 7 skipped**.
+- **M1b — log redaction (2026-12-25):** moved ahead of M1a on
+  reviewer budy's suggestion (default logs keep accumulating live
+  session credentials). `create_app` installs a
+  `SessionIdRedactionFilter` (`src/zolvane/_log_redaction.py`) on
+  the uvicorn access/error and `zolvane.server` loggers: id-bearing
+  paths log as `/api/sessions/<redacted>/...` / `/ws/<redacted>`
+  with method and status preserved; the seven app-logger call
+  sites that printed the raw session id now log a correlation tag
+  (`sess:xxxxxxxx`, SHA-256 prefix). No public API change; covers
+  CLI and embedded use. Reverse-proxy logs remain a documented
+  boundary. `benchmarks/log_exposure_check.py` now gates on the
+  fixed state (exit 1 on regression). Suite: **303 passed,
+  7 skipped** (292 + 11 new: 9 unit, 1 integration, 1 real-CLI
+  e2e).
 
 ## Test status
 
