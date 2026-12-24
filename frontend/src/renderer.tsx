@@ -792,6 +792,37 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
 }
 
 /**
+ * Whether a subtree renders any keyboard-focusable element (M1a fix
+ * pass). Drives the tab panel's tab stop: APG guidance is that the
+ * panel itself is a tab stop only when it contains no focusable
+ * elements — otherwise header → panel is a dead stop before the
+ * first real control. Judged from the UI tree (the renderer's
+ * source of truth): interactive node kinds count, honouring the
+ * `disabled` prop where the renderer honours it; containers recurse.
+ * Transient busy-disabling is ignored — it clears with the reply.
+ */
+function hasFocusableDescendant(node: UINode): boolean {
+  switch (node.type) {
+    case "button":
+    case "submit_button":
+    case "text_input":
+    case "textarea":
+    case "number_input":
+      return !boolProp(node, "disabled");
+    case "select":
+    case "checkbox":
+    case "slider":
+    case "file_upload":
+    case "modal": // close button is always rendered
+      return true;
+    case "tab_group":
+      return (node.children ?? []).length > 0;
+    default:
+      return (node.children ?? []).some(hasFocusableDescendant);
+  }
+}
+
+/**
  * Tab group (M1a): the ARIA tabs pattern with manual activation.
  *
  * Server selection stays authoritative — `props.active` decides which
@@ -806,6 +837,10 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
  * delayed reply cannot drop focus to <body>; if the server keeps the
  * old selection (failed selection), focus simply stays on the header
  * the user activated while aria-selected keeps telling the truth.
+ * When focus leaves the tablist, the roving stop resets to the
+ * selected tab, so re-entry lands on the active tab (APG) rather
+ * than the last-focused inactive header (M1a fix pass). The panel
+ * is a tab stop only when it has no focusable descendants.
  */
 function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
   const tabs = node.children ?? [];
@@ -883,6 +918,16 @@ function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
         role="tablist"
         aria-label={stringProp(node, "label") || "Tabs"}
         aria-orientation="horizontal"
+        onBlur={(event) => {
+          // Focus left the tablist (to the panel or elsewhere):
+          // reset the roving stop to the selected tab so re-entry
+          // lands on the active tab (APG manual activation), not
+          // the last-focused inactive header. Moving between
+          // headers keeps relatedTarget inside and does not reset.
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setFocusedId(null);
+          }
+        }}
       >
         {tabs.map((tab, index) => (
           <button
@@ -925,7 +970,11 @@ function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
             id={`${tab.id}-panel`}
             aria-labelledby={`${tab.id}-tab`}
             hidden={!selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={
+              selected && !(tab.children ?? []).some(hasFocusableDescendant)
+                ? 0
+                : -1
+            }
           >
             {selected ? childrenOf(tab, env) : null}
           </div>

@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (small-screen overflow fix; b2 still not published, PyPI pending)_
+_Last updated: 2026-12-25 (M1a fix pass after reviewer CHANGES REQUIRED; b2 still not published, PyPI pending)_
 
 ## Current phase
 
@@ -896,6 +896,23 @@ test-suite and a coverage-pragma comment only).
   tests pin the guard rules (`tests/unit/test_styles.py`); jsdom
   cannot prove layout, so 320/390px + 200% verification remains
   budy's Chromium retest (B03) — not claimed done here.
+- **M1a fix pass (2026-12-25):** reviewer budy verdicts: M0-lite
+  PASS, M1b PASS, M1a CHANGES REQUIRED — P2 focus-after-validation
+  race reproduced in Chromium (fast keyboard flow: blur-commit
+  `change` reply retired the submit's busy state early because
+  only click/submit sends were queued; form focus resolved
+  against the pre-error tree and landed on Save). Fix: every send
+  queued FIFO in the app shell (server replies exactly once per
+  event, in order); busy state still click/submit only. P3s:
+  panel tab stop now conditional on no focusable descendants;
+  tablist re-entry lands on the selected tab. ADR 0011 amended;
+  three M0-lite doc nits fixed (baseline pushed-at line, 77.6 KiB
+  gzip incl. theme-init, README Python 3.14 CI wording). Suite:
+  **311 passed, 7 skipped**; vitest **67 passed** (64 + 3 new:
+  change/submit interleaving, panel tab stop, re-entry);
+  ruff/format/mypy/tsc/eslint clean; frontend build OK. The race
+  proof remains budy's Chromium retest — jsdom interleaving test
+  only here.
 
 ## Test status
 

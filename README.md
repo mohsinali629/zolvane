@@ -140,8 +140,7 @@ the single-worker limitation and the health check (`GET /health`).
   nor a browser exists in the development environment.
   `docker-compose.yml` itself has not been run — treat it as a
   reviewed example.
-- **Python 3.10–3.14** are tested (3.10–3.13 in CI; 3.14 verified
-  against the full suite and joining the CI matrix). Newer
+- **Python 3.10–3.14** are tested, all in the CI matrix. Newer
   interpreters may work but are not yet tested.
 - **Beta, and the name is not cleared yet.** Zolvane is on TestPyPI
   and the PyPI release follows; the name has not had

@@ -213,6 +213,88 @@ describe("concurrent-send busy state (Phase 9)", () => {
     });
     expect(beta.disabled).toBe(false);
   });
+
+  it("a blur-commit change reply does not clear a later submit's busy state (M1a race)", async () => {
+    // Reviewer-reproduced race (Chromium): clear a required field,
+    // Tab through, submit without pausing. The blur-commit `change`
+    // and the `submit` are both in flight; replies arrive in send
+    // order. Pre-fix only click/submit were queued, so the change
+    // reply shifted the queue, cleared the submit's busy state
+    // early, and form focus resolved against the pre-error tree —
+    // landing on Save instead of the invalid field.
+    const formTree = (nameValue: string, error?: string): UITree => ({
+      type: "page",
+      children: [
+        {
+          type: "form",
+          id: "el-form",
+          props: {},
+          children: [
+            {
+              type: "text_input",
+              id: "key-name",
+              props: {
+                label: "Name",
+                value: nameValue,
+                ...(error ? { error } : {}),
+              },
+            },
+            { type: "submit_button", id: "key-go", props: { label: "Save" } },
+          ],
+        },
+      ],
+    });
+    createdTree = formTree("Ada");
+    const dom = await mountApp();
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no websocket was opened");
+    const name = document.getElementById("key-name") as HTMLInputElement;
+    const save = buttonByLabel(dom, "Save");
+    // Clear the required name and blur: commits a `change` event.
+    act(() => {
+      name.focus();
+    });
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    act(() => {
+      setter?.call(name, "");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      name.blur();
+    });
+    // Immediately submit, before any reply lands.
+    act(() => {
+      save.focus();
+    });
+    click(save);
+    const sent = socket.sent.map(
+      (raw) => JSON.parse(raw) as { event: string; element_id: string },
+    );
+    expect(sent.map((message) => message.event)).toEqual(["change", "submit"]);
+    expect(save.disabled).toBe(true);
+    // The change reply lands first (no error yet): the submit is
+    // still outstanding, so Save must stay busy/disabled.
+    act(() => {
+      socket.deliver({ type: "tree", tree: formTree(""), effects: [] });
+    });
+    expect(save.disabled).toBe(true);
+    // The submit reply carries the validation error: focus moves to
+    // the invalid field, and Save re-enables.
+    act(() => {
+      socket.deliver({
+        type: "tree",
+        tree: formTree("", "This field is required"),
+        effects: [],
+      });
+    });
+    const invalid = document.getElementById("key-name");
+    expect(invalid?.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(invalid);
+    expect(buttonByLabel(dom, "Save").disabled).toBe(false);
+  });
 });
 
 // -- renderer harness --------------------------------------------------------------

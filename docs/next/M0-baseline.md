@@ -2,8 +2,9 @@
 
 **Date:** 25 December 2026
 **Base:** remote head `e30fe90` + maintainer's `ci.yml` upload (CI 10/10
-green). Local tree is plain files, not a git checkout; nothing here was
-pushed or published. No framework APIs were added and no `src/` or
+green). Local tree is plain files, not a git checkout. This baseline
+was pushed at `4793c83` (M0-lite + docs truthfulness fixes); nothing
+was published. No framework APIs were added and no `src/` or
 `frontend/` behaviour was changed in this milestone.
 
 **Environment:** Linux x86_64 (shared sandbox, 4 CPUs visible),
@@ -137,7 +138,8 @@ frames built byte-for-byte as the server builds them today —
 Built frontend assets (`frontend/dist`, present in this checkout):
 JS 245,514 B raw / 75,927 B gzip; CSS 13,190 B / 2,814 B gzip;
 `index.html` 857 B / 494 B; `theme-init.js` 1,376 B / 751 B.
-Initial JS+CSS ≈ 78.7 KiB gzip — inside the master plan's
+Initial JS+CSS+`theme-init.js` ≈ 77.6 KiB gzip
+(75,927 + 2,814 + 751 = 79,492 B) — inside the master plan's
 provisional ≤120 KiB budget.
 
 ## Log-exposure findings (confirmed)

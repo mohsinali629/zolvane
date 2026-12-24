@@ -329,6 +329,80 @@ describe("M1a tabs", () => {
     expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0]);
     expect(document.activeElement).toBe(document.body);
   });
+
+  it("panel is a tab stop only when it has no focusable descendants", () => {
+    const send = vi.fn();
+    // Text-only active panel: the panel itself is the tab stop.
+    let dom = renderTree(
+      { type: "page", children: [tabGroup("g", ["A", "B"], 0)] },
+      send,
+    );
+    let panels = [...dom.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    expect(panels.map((panel) => panel.tabIndex)).toEqual([0, -1]);
+    // Active panel containing a form: no dead header → panel stop;
+    // Tab goes straight to the first field.
+    const withForm = tabGroup("g", ["A", "B"], 0);
+    (withForm.children?.[0] as UINode).children = [
+      {
+        type: "form",
+        id: "el-form",
+        props: {},
+        children: [
+          {
+            type: "text_input",
+            id: "key-name",
+            props: { label: "Name", value: "" },
+          },
+          { type: "submit_button", id: "key-go", props: { label: "Save" } },
+        ],
+      },
+    ];
+    dom = renderTree({ type: "page", children: [withForm] }, send);
+    panels = [...dom.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    expect(panels.map((panel) => panel.tabIndex)).toEqual([-1, -1]);
+    // A panel whose only control is disabled has no focusable
+    // descendant either, so it keeps its tab stop.
+    const disabledOnly = tabGroup("g", ["A", "B"], 0);
+    (disabledOnly.children?.[0] as UINode).children = [
+      {
+        type: "button",
+        id: "key-off",
+        props: { label: "Off", disabled: true },
+      },
+    ];
+    dom = renderTree({ type: "page", children: [disabledOnly] }, send);
+    panels = [...dom.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    expect(panels.map((panel) => panel.tabIndex)).toEqual([0, -1]);
+  });
+
+  it("re-entry after leaving the tablist lands on the selected tab", () => {
+    const send = vi.fn();
+    const dom = renderTree(
+      {
+        type: "page",
+        children: [
+          tabGroup("g", ["A", "B", "C"], 0),
+          { type: "button", id: "key-out", props: { label: "Outside" } },
+        ],
+      },
+      send,
+    );
+    const tabs = headers(dom);
+    const outside = [...dom.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "Outside",
+    ) as HTMLButtonElement;
+    focus(tabs[0] as HTMLButtonElement);
+    keydown(tabs[0] as HTMLButtonElement, "ArrowRight");
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+    // Focus leaves the tablist without activating B: the roving
+    // stop resets to the selected tab (APG re-entry), so tabbing
+    // back in lands on A, not the last-focused inactive B.
+    focus(outside);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(send).not.toHaveBeenCalled();
+  });
 });
 
 function formTree(errors: Record<string, string> = {}): UITree {

@@ -39,6 +39,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **M1a fix pass (reviewer CHANGES REQUIRED):** focus after a fast
+  keyboard submit could land on the Save button instead of the
+  invalid field. Root cause: only click/submit sends were queued
+  for reply correlation, so a blur-commit `change` reply arriving
+  after the submit retired the submit's busy state before its own
+  reply (carrying the validation errors) landed, and form focus
+  resolved against the pre-error tree. Every send is now queued
+  FIFO (the server answers each event exactly once, in order);
+  only click/submit show busy state. Also: the selected tab panel
+  is a tab stop only when it has no focusable descendants, and
+  re-entering a tablist lands on the selected tab rather than the
+  last-focused inactive header (APG). Decision record 0011
+  amended. Real-browser retest of the race is the reviewer's.
 - **Small-screen overflow:** pages no longer overflow horizontally
   at 320/390px widths. Root cause was the missing
   `box-sizing: border-box` — `width: 100%` controls overflowed by

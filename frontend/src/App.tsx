@@ -14,7 +14,10 @@
  *     tree; show {"type":"error"} messages in a visible banner. While a
  *     click/submit reply is outstanding, that button is busy (Phase 9:
  *     tracked as a set — concurrent sends keep their own buttons busy
- *     until their own replies arrive).
+ *     until their own replies arrive). Every send is queued FIFO, not
+ *     just click/submit: the server answers each event message with
+ *     exactly one reply in send order, so a blur-commit `change` reply
+ *     must not be mistaken for a later submit's reply (M1a fix pass).
  *  3. Open the SSE channel /api/sessions/{session_id}/events for
  *     streaming: "stream" events update stream_output nodes locally,
  *     "refresh" re-fetches the tree, and an "error" event (a generator
@@ -84,12 +87,19 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
-  // Element ids of sends whose replies are still outstanding, in
-  // send order (Phase 9). Replies carry no element id, but the
-  // server processes one connection's messages sequentially, so
-  // replies arrive in send order and the OLDEST outstanding id is
-  // the one each reply ends.
-  const busyQueueRef = useRef<string[]>([]);
+  // Sends whose replies are still outstanding, in send order
+  // (Phase 9, completed in the M1a fix pass). Replies carry no
+  // element id, but the server processes one connection's messages
+  // sequentially and answers every event message with exactly one
+  // reply, so replies arrive in send order and each reply ends the
+  // OLDEST outstanding send. ALL sends are queued — including
+  // blur-commit `change` and modal `close`, which show no busy
+  // state (`busy: false`) — because queueing only click/submit let
+  // an earlier change reply shift the queue and clear a later
+  // submit's busy state before the submit's own reply (carrying
+  // the validation errors) had landed, so form focus resolved
+  // against the pre-error tree.
+  const busyQueueRef = useRef<{ elementId: string; busy: boolean }[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -173,16 +183,25 @@ export default function App() {
         setError("Received a malformed message from the server.");
         return;
       }
-      // Any reply — tree, patch or error — ends the busy state of
-      // the OLDEST outstanding send (Phase 9). Before Phase 9 a
-      // single busyId was cleared by any reply, so with two sends in
-      // flight the second button stopped looking busy when the
-      // first reply arrived.
+      // Any reply — tree, patch or error — ends the OLDEST
+      // outstanding send (Phase 9 FIFO). Before Phase 9 a single
+      // busyId was cleared by any reply, so with two sends in flight
+      // the second button stopped looking busy when the first reply
+      // arrived. Only click/submit sends carry busy state; a
+      // change/close reply simply retires its own queue entry. The
+      // busy id is cleared only when no other outstanding send for
+      // the same element remains (double-clicking one button keeps
+      // it busy until its last reply).
       const finished = busyQueueRef.current.shift();
-      if (finished !== undefined) {
+      if (
+        finished?.busy &&
+        !busyQueueRef.current.some(
+          (entry) => entry.busy && entry.elementId === finished.elementId,
+        )
+      ) {
         setBusyIds((current) => {
           const next = new Set(current);
-          next.delete(finished);
+          next.delete(finished.elementId);
           return next;
         });
       }
@@ -349,11 +368,14 @@ export default function App() {
   const send = useCallback((message: ClientEventMessage) => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
-      // Loading state: a click/submit marks its button busy until
-      // the server's reply (tree, patch or error) for THAT send
-      // arrives (Phase 9: queued FIFO — see busyQueueRef).
-      if (message.event === "click" || message.event === "submit") {
-        busyQueueRef.current.push(message.element_id);
+      // Queue every send (see busyQueueRef): the server replies to
+      // each event exactly once, in order, so the queue is how a
+      // reply is matched to its send. Loading state is narrower: a
+      // click/submit marks its button busy until the server's reply
+      // (tree, patch or error) for THAT send arrives.
+      const busy = message.event === "click" || message.event === "submit";
+      busyQueueRef.current.push({ elementId: message.element_id, busy });
+      if (busy) {
         setBusyIds((current) => new Set(current).add(message.element_id));
       }
       socket.send(JSON.stringify(message));

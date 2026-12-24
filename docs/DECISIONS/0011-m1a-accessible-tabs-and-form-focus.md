@@ -57,6 +57,29 @@ event on the tab node) is sound and unchanged. No new protocol.
   field gets `aria-invalid="true"` plus
   `aria-describedby="<id>-error"`.
 
+## Amendment — M1a fix pass (2026-12-25, reviewer CHANGES REQUIRED)
+
+Independent Chromium review of the first M1a candidate found a
+focus-after-validation race plus two tabs-pattern deviations; the
+choices below supersede the corresponding details above:
+
+- **Reply correlation (app shell):** every event send is queued
+  FIFO, not only click/submit. The server answers each event
+  message with exactly one reply in send order, so the queue is
+  the reply-to-send correlation. Previously a blur-commit `change`
+  reply could retire a later submit's busy state before the
+  submit's own reply (carrying validation errors) landed, and form
+  focus resolved against the pre-error tree. Only click/submit
+  sends show busy state; change/close entries retire silently.
+- **Panel tab stop is conditional:** the selected panel is a tab
+  stop only when it contains no focusable descendants (APG
+  guidance); with form fields inside, Tab goes header → first
+  field with no dead panel stop.
+- **Re-entry lands on the selected tab:** when focus leaves the
+  tablist, the roving stop resets to the server-selected tab, so
+  tabbing back in lands on the active tab rather than the
+  last-focused inactive header.
+
 ## Consequences
 
 - Mouse behaviour is unchanged; tab activation wire format is
