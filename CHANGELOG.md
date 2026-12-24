@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b3] - 2026-12-25
+
+M0-lite/M1 release: Project Inbox reference example and baseline
+evidence, session-id log redaction, accessible tabs with form
+focus/error linkage, and the small-screen overflow fix. Each change
+was independently reviewed (real-browser Chromium checks included)
+before this release was prepared. `0.1.0b2` was prepared but never
+published; b3 supersedes it and is prepared for TestPyPI
+(`0.1.0b1` is the version on TestPyPI until the b3 upload; nothing
+is on real PyPI yet).
+
 ### Added
 
 - **Accessible tabs + form focus (M1a):** tab groups now follow the
@@ -51,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a tab stop only when it has no focusable descendants, and
   re-entering a tablist lands on the selected tab rather than the
   last-focused inactive header (APG). Decision record 0011
-  amended. Real-browser retest of the race is the reviewer's.
+  amended. Independently retested in Chromium (fast flow, no
+  pause, twice): focus lands on the invalid field.
 - **Small-screen overflow:** pages no longer overflow horizontally
   at 320/390px widths. Root cause was the missing
   `box-sizing: border-box` — `width: 100%` controls overflowed by
@@ -59,9 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   long unbreakable strings, table wraps and grid/row children that
   could not shrink below content size, and tab-header/dataframe-
   footer rows that could not wrap. Framework CSS only; wide tables
-  still scroll locally inside their container. Layout verification
-  at 320/390px and 200% text is pending a real-browser retest
-  (reviewer check B03).
+  still scroll locally inside their container. Independently
+  verified in Chromium at 320/390px and 200% text (emulated via
+  root font-size doubling, not browser zoom): zero page-wide
+  overflow across the Inbox, gallery, dashboard and admin
+  examples, no desktop regression.
 - **Log redaction (M1b):** session ids are bearer credentials sent
   in API/WebSocket/SSE request paths, and uvicorn's default access
   log printed them in full on every ID-bearing route; app error
@@ -74,8 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside framework control and still see the raw path — see
   `docs/THREAT_MODEL.md`.
 - **Docs truthfulness:** README/GUIDE now state plainly that
-  `0.1.0b1` is the version on TestPyPI today and `0.1.0b2` is
-  prepared but not yet published; GUIDE no longer claims the
+  `0.1.0b1` is the version on TestPyPI today, `0.1.0b2` was
+  prepared but never published, and `0.1.0b3` is prepared for
+  TestPyPI with nothing on real PyPI yet; GUIDE no longer claims the
   session id never appears in a URL (it is sent in API/WebSocket/
   SSE request paths and therefore lands in default access logs).
 

@@ -11,8 +11,9 @@ pre-built and ships inside the Python package.
 
 > **Status:** beta. `0.1.0b1` is published on
 > [TestPyPI](https://test.pypi.org/project/zolvane/) today;
-> `0.1.0b2` is the current codebase version, prepared but not yet
-> published. The PyPI release follows. Runtime, components,
+> `0.1.0b3` is the current codebase version, prepared for TestPyPI
+> (`0.1.0b2` was prepared but never published and is superseded by
+> b3). Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
 > [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
