@@ -39,7 +39,7 @@ from typing import Any
 # enough that an embedding app might own short routes under it, so
 # only redact segments long enough to be a session id (issued ids
 # are 43 chars; 8 leaves generous margin while sparing /ws/chat).
-_ID_PATH_RE = re.compile(r"(/api/sessions/)[^/\s\"']+|(/ws/)[A-Za-z0-9._~-]{8,}(?=[/\s\"']|$)")
+_ID_PATH_RE = re.compile(r"(/api/sessions/)[^/\s\"']+|(/ws/)[A-Za-z0-9._~-]{8,}(?=[/\s\"'?#]|$)")
 
 _REDACTED = "<redacted>"
 

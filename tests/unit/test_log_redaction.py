@@ -29,6 +29,16 @@ def test_redacts_websocket_paths() -> None:
     assert redact_session_ids(line) == ('127.0.0.1 - "WebSocket /ws/<redacted>" [accepted]')
 
 
+def test_redacts_websocket_paths_with_query_or_fragment() -> None:
+    # Regression (reviewer finding): a query string or fragment after
+    # the id must not defeat the /ws/ pattern.
+    for suffix in ("?x=1", "#frag", "?token=abc&y=2"):
+        line = f'127.0.0.1 - "WebSocket /ws/{SYNTHETIC_ID}{suffix}" [accepted]'
+        redacted = redact_session_ids(line)
+        assert SYNTHETIC_ID not in redacted
+        assert f"/ws/<redacted>{suffix}" in redacted
+
+
 def test_redacts_probe_ids_on_api_prefix() -> None:
     # /api/sessions/ is zolvane-specific: even a short probe segment
     # is redacted, issued id or not.
