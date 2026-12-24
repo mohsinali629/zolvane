@@ -92,12 +92,26 @@
   --zv-shadow-lg: 0 12px 32px rgb(0 0 0 / 0.6);
 }
 
+/* Border-box everywhere: width: 100% controls (inputs, sidebar,
+   modal) must include their padding and border, or they overflow
+   the page by exactly that much on small screens. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   background: var(--zv-color-bg);
   color: var(--zv-color-text);
   font-family: var(--zv-font-sans);
   line-height: 1.5;
+  /* Long unbreakable strings (ids, URLs, echoed queries) wrap
+     instead of forcing page-wide horizontal overflow. Inherited by
+     every component; tables opt back out below so wide data scrolls
+     locally inside .zv-table-wrap instead. */
+  overflow-wrap: break-word;
 }
 
 /* ---- App shell ---------------------------------------------------- */
@@ -175,6 +189,13 @@ body {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--zv-space-3);
+}
+
+/* A row/grid child wider than its line/track must shrink (and wrap
+   its text) rather than overflow the page. */
+.zv-row > *,
+.zv-grid > * {
+  min-width: 0;
 }
 
 .zv-column {
@@ -259,6 +280,7 @@ body {
 
 .zv-badge {
   display: inline-block;
+  max-width: 100%;
   padding: 0 var(--zv-space-2);
   border: 1px solid var(--zv-color-border);
   border-radius: var(--zv-radius-full);
@@ -347,12 +369,18 @@ body {
 
 .zv-table-wrap {
   overflow-x: auto;
+  /* min-width: 0 lets the wrap shrink inside flex/grid parents so a
+     wide table scrolls locally instead of widening the page. */
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--zv-color-border);
   border-radius: var(--zv-radius-md);
 }
 
 .zv-table {
   width: 100%;
+  /* Cells keep their natural width; the wrap scrolls (see body). */
+  overflow-wrap: normal;
   border-collapse: collapse;
   background: var(--zv-color-surface-raised);
   font-size: var(--zv-font-size-sm);
@@ -379,6 +407,7 @@ body {
 
 .zv-button {
   font: inherit;
+  max-width: 100%;
   padding: var(--zv-space-2) var(--zv-space-4);
   border: 1px solid var(--zv-color-accent);
   border-radius: var(--zv-radius-md);
@@ -431,7 +460,9 @@ body {
 
 .zv-field-label {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: var(--zv-space-1) var(--zv-space-2);
   font-size: var(--zv-font-size-sm);
   color: var(--zv-color-text-muted);
 }
@@ -473,6 +504,7 @@ body {
 .zv-checkbox input {
   width: 1rem;
   height: 1rem;
+  flex-shrink: 0;
   accent-color: var(--zv-color-accent);
 }
 
@@ -559,6 +591,7 @@ body {
 
 .zv-toast-message {
   flex: 1;
+  min-width: 0;
 }
 
 .zv-toast-dismiss {
@@ -605,12 +638,14 @@ body {
 
 .zv-modal-title {
   margin: 0;
+  min-width: 0;
   font-size: var(--zv-font-size-lg);
   line-height: 1.25;
 }
 
 .zv-modal-close {
   font: inherit;
+  flex-shrink: 0;
   font-size: var(--zv-font-size-lg);
   line-height: 1;
   border: none;
@@ -650,6 +685,7 @@ body {
 
 .zv-upload {
   font: inherit;
+  max-width: 100%;
   color: var(--zv-color-text);
 }
 
@@ -708,12 +744,14 @@ body {
 .zv-tab-headers {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   gap: var(--zv-space-2);
   border-bottom: 1px solid var(--zv-color-border);
 }
 
 .zv-tab-header {
   font: inherit;
+  max-width: 100%;
   padding: var(--zv-space-2) var(--zv-space-3);
   border: none;
   border-bottom: 2px solid transparent;
@@ -742,6 +780,7 @@ body {
 .zv-dataframe-footer {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--zv-space-3);
   margin-top: var(--zv-space-2);
@@ -749,6 +788,7 @@ body {
 
 .zv-chart {
   margin: 0;
+  min-width: 0;
 }
 
 .zv-chart svg {
@@ -832,6 +872,9 @@ body {
 
   .zv-layout {
     flex-direction: column;
+    /* Stretch, not the row mode's flex-start: shrink-to-fit main
+       content (e.g. a wide table) must not exceed the viewport. */
+    align-items: stretch;
   }
 
   .zv-sidebar {

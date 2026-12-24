@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M1a accessible tabs + form focus; b2 still not published, PyPI pending)_
+_Last updated: 2026-12-25 (small-screen overflow fix; b2 still not published, PyPI pending)_
 
 ## Current phase
 
@@ -884,6 +884,18 @@ test-suite and a coverage-pragma comment only).
   247.77 kB, gzip 76.92 kB). Keyboard behaviour proven in
   vitest/jsdom only — no local browser; real-browser/screen-reader
   verification is the independent reviewer's to confirm.
+- **Small-screen overflow fix (2026-12-25):** narrow CSS-only
+  change for reviewer finding B03 (page-wide horizontal overflow
+  at 320/390px, worse at 200% text; 768+ clean). Root causes:
+  no `box-sizing: border-box` (width:100% controls overflowed by
+  padding+border), no `overflow-wrap` for long unbreakable
+  strings, `.zv-table-wrap`/row/grid children unable to shrink
+  below content size, tab-header and dataframe-footer rows unable
+  to wrap, and column-mode `.zv-layout` keeping flex-start
+  alignment. Wide tables still scroll locally. Six CSS contract
+  tests pin the guard rules (`tests/unit/test_styles.py`); jsdom
+  cannot prove layout, so 320/390px + 200% verification remains
+  budy's Chromium retest (B03) — not claimed done here.
 
 ## Test status
 

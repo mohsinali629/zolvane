@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Small-screen overflow:** pages no longer overflow horizontally
+  at 320/390px widths. Root cause was the missing
+  `box-sizing: border-box` — `width: 100%` controls overflowed by
+  their padding and border — compounded by no `overflow-wrap` for
+  long unbreakable strings, table wraps and grid/row children that
+  could not shrink below content size, and tab-header/dataframe-
+  footer rows that could not wrap. Framework CSS only; wide tables
+  still scroll locally inside their container. Layout verification
+  at 320/390px and 200% text is pending a real-browser retest
+  (reviewer check B03).
 - **Log redaction (M1b):** session ids are bearer credentials sent
   in API/WebSocket/SSE request paths, and uvicorn's default access
   log printed them in full on every ID-bearing route; app error

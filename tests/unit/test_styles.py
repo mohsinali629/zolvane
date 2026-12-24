@@ -52,3 +52,54 @@ def test_no_raw_colours_outside_token_blocks() -> None:
     )
     assert "rgb(" not in without_blocks, "rgb() colour outside the token definitions"
     assert "hsl(" not in without_blocks, "hsl() colour outside the token definitions"
+
+
+# --- Small-screen overflow guards -------------------------------------
+# Page-wide horizontal overflow at 320/390px (reviewer finding B03).
+# jsdom cannot prove layout, so these pin the guard rules whose
+# absence caused the overflow; the layout proof is a real-browser
+# retest at 320/390px and 200% text.
+
+
+def _rule(css: str, selector: str) -> str:
+    match = re.search(re.escape(selector) + r"\s*\{(.*?)\n\}", css, re.S)
+    assert match, f"rule not found: {selector}"
+    return match.group(1)
+
+
+def test_border_box_everywhere() -> None:
+    # Without this, width: 100% controls overflow by padding+border.
+    css = CSS_PATH.read_text(encoding="utf-8")
+    assert "box-sizing: border-box" in _rule(css, "*,\n*::before,\n*::after")
+
+
+def test_long_words_wrap_instead_of_overflowing() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    assert "overflow-wrap: break-word" in _rule(css, "body")
+    # Tables opt out: wide data scrolls inside .zv-table-wrap.
+    assert "overflow-wrap: normal" in _rule(css, ".zv-table")
+
+
+def test_table_wrap_can_shrink_inside_flex_and_grid() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    wrap = _rule(css, ".zv-table-wrap")
+    assert "overflow-x: auto" in wrap
+    assert "min-width: 0" in wrap
+    assert "max-width: 100%" in wrap
+
+
+def test_row_and_grid_children_can_shrink() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    assert "min-width: 0" in _rule(css, ".zv-row > *,\n.zv-grid > *")
+
+
+def test_tab_headers_and_dataframe_footer_wrap() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    assert "flex-wrap: wrap" in _rule(css, ".zv-tab-headers")
+    assert "flex-wrap: wrap" in _rule(css, ".zv-dataframe-footer")
+
+
+def test_small_screen_layout_stretches() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    media = css[css.index("@media (max-width: 640px)") :]
+    assert "align-items: stretch" in _rule(media, "  .zv-layout")
