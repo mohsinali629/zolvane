@@ -50,6 +50,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from zolvane.differ import diff_trees  # noqa: E402
+from zolvane.server import (  # noqa: E402
+    _STREAM_BATCH_MAX_CHARS,
+    _STREAM_BATCH_WINDOW_SECONDS,
+)
 
 Node = dict[str, Any]
 
@@ -152,12 +156,10 @@ def measure_patch(old: Node, new: Node, repeats: int = 50) -> dict[str, Any]:
     }
 
 
-# M2b step 1 batching bounds, mirrored from src/zolvane/server.py
-# (_STREAM_BATCH_WINDOW_SECONDS / _STREAM_BATCH_MAX_CHARS). The
-# fixture simulates the batching rules inline rather than importing
-# the server (which would pull in Starlette), so keep these in sync.
-BATCH_WINDOW_SECONDS = 0.05
-BATCH_MAX_CHARS = 1024
+# M2b step 1 batching bounds, imported from the server (top of
+# file) so the measured figure cannot drift from shipped constants.
+BATCH_WINDOW_SECONDS = _STREAM_BATCH_WINDOW_SECONDS
+BATCH_MAX_CHARS = _STREAM_BATCH_MAX_CHARS
 
 
 def _frame_bytes(key: str, chunk: str, text: str) -> int:
