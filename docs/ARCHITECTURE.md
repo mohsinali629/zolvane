@@ -375,13 +375,17 @@ in sync with Python-side component state over a persistent connection.
   this is a reviewed invariant, not a convention, and it is covered by an
   automated isolation test (events in one session provably never change
   another session's tree).
-- Sessions expire after a configurable idle timeout (default 30 minutes),
-  checked on lookup and pruned on session creation. The WebSocket
-  endpoint re-validates the session on **every** message: if the session
-  has expired while a connection sat open, the server replies with a
-  `session expired` error and closes the connection instead of
-  dispatching the event (an open connection can never outlive its
-  session).
+- Sessions expire after a configurable idle timeout (default 30
+  minutes, `App(session_idle_timeout=...)`) and an absolute lifetime
+  cap (default 24 hours, `session_max_lifetime`), and their ids
+  rotate on activity once an hour old by default
+  (`session_rotation_interval`, 60-second grace alias for the old
+  id) — M3b, ADR 0014. Reaping is lazy (lookup, creation, cap
+  counts) plus WS/SSE connection watchers that terminate channels
+  to an expired session within ~15 s; there is no background
+  thread. The WebSocket endpoint also re-validates the session on
+  **every** message: an expired session never dispatches another
+  event (an open connection can never outlive its session).
 - **(Phase 6)** At most the app's `max_sessions` sessions (default
   1000) may be live at once; `SessionStore.live_count()` reaps expired
   sessions before the server compares against the cap. Idle SSE

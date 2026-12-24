@@ -245,13 +245,18 @@ def test_websocket_cannot_dispatch_after_session_expiry() -> None:
         ws.send_json({"type": "event", "element_id": button_id, "event": "click"})
         assert texts(ws.receive_json()["tree"]) == ["Count: 1"]
         # Clicking refreshed the idle clock; wait well past the TTL.
+        # M3b: the expiry watcher may proactively close the socket,
+        # or the next message gets the session-expired error and a
+        # close — either way the event must not dispatch.
         time.sleep(1.0)
-        ws.send_json({"type": "event", "element_id": button_id, "event": "click"})
-        reply = ws.receive_json()
-        assert reply["type"] == "error"
-        assert "expired" in reply["message"]
-        # ...and the server closes the connection instead of dispatching.
-        with pytest.raises(WebSocketDisconnect):
-            ws.receive_json()
+        try:
+            ws.send_json({"type": "event", "element_id": button_id, "event": "click"})
+            reply = ws.receive_json()
+            assert reply["type"] == "error"
+            assert "expired" in reply["message"]
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
+        except WebSocketDisconnect:
+            pass  # proactively terminated by the expiry watcher
     # The expired session is gone: even the tree endpoint says 404.
     assert client.get(f"/api/sessions/{payload['session_id']}/tree").status_code == 404

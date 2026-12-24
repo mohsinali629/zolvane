@@ -79,6 +79,9 @@ App(
     max_concurrent_streams: int = 4,
     auth: AuthHook | None = None,
     max_sessions_per_principal: int | None = None,
+    session_idle_timeout: float | None = 1800.0,
+    session_max_lifetime: float | None = 86400.0,
+    session_rotation_interval: float | None = 3600.0,
 )
 ```
 
@@ -120,14 +123,32 @@ Parameters:
 - `max_sessions_per_principal` — maximum live sessions per
   authenticated principal (creation beyond it → HTTP 503); `None`
   (default) means no per-principal cap. Requires `auth`.
+- `session_idle_timeout` — seconds without activity before a
+  session expires (default `1800.0`); `None` disables idle
+  expiry. Activity is a validated WebSocket event, a tree fetch,
+  a successful upload, or stream progress — SSE keep-alives and
+  open-but-idle tabs do not count.
+- `session_max_lifetime` — absolute session lifetime cap in
+  seconds from creation, however active (default `86400.0`);
+  `None` disables it. On expiry the frontend starts a fresh
+  session with a visible notice.
+- `session_rotation_interval` — rotate the session id on activity
+  once it is this many seconds old (default `3600.0`); `None`
+  disables rotation. State and principal binding are preserved;
+  replies/responses carry the current `session_id` for adoption,
+  and the old id stays valid for a 60-second grace window. See
+  ADR 0014.
 
 All five resource limits (and `max_sessions_per_principal` when set)
-must be positive ints (bools are rejected); invalid values raise
-`ValueError` at construction. They are also readable as attributes:
-`app.title`, `app.theme`, `app.max_sessions`,
-`app.max_sessions_per_client`, `app.max_upload_bytes_per_session`,
-`app.max_stream_chars`, `app.max_concurrent_streams`, `app.auth`,
-`app.max_sessions_per_principal`.
+must be positive ints (bools are rejected); the three session
+lifetime options must be positive finite numbers of seconds or
+`None`. Invalid values raise `ValueError` at construction. They
+are also readable as attributes: `app.title`, `app.theme`,
+`app.max_sessions`, `app.max_sessions_per_client`,
+`app.max_upload_bytes_per_session`, `app.max_stream_chars`,
+`app.max_concurrent_streams`, `app.auth`,
+`app.max_sessions_per_principal`, `app.session_idle_timeout`,
+`app.session_max_lifetime`, `app.session_rotation_interval`.
 
 ### `AuthRequest`
 

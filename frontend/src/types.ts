@@ -51,9 +51,13 @@ export type PatchOp =
   | { op: "remove"; id: string };
 
 export type ServerMessage =
-  | { type: "tree"; tree: UITree; effects?: Effect[] }
-  | { type: "patch"; ops: PatchOp[]; effects?: Effect[] }
-  | { type: "error"; message: string };
+  | { type: "tree"; tree: UITree; effects?: Effect[]; session_id?: string }
+  | { type: "patch"; ops: PatchOp[]; effects?: Effect[]; session_id?: string }
+  | { type: "error"; message: string; session_id?: string };
+// session_id (M3b): replies carry the session's current id so the
+// client adopts it transparently when the server rotates ids.
+// Older servers omit it; error replies only carry it once the
+// caller was verified as the session's owner.
 
 /** Sends one event message to the server (over the WebSocket). */
 export type SendEvent = (message: ClientEventMessage) => void;

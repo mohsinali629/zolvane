@@ -10,6 +10,7 @@ event handlers with each other.
 from __future__ import annotations
 
 import asyncio
+import math
 import secrets
 import time
 from collections.abc import Callable
@@ -21,8 +22,35 @@ from typing import Any
 # serialised into the UI tree sent to the browser.
 EventHandler = Callable[[], None]
 
-# Default idle timeout after which a session is expired and dropped.
-DEFAULT_TTL_SECONDS = 30 * 60.0
+# Session lifetime defaults (M3b, ADR 0014). Idle expiry existed
+# since Phase 2 as an internal 30-minute TTL; M3b makes it an
+# ``App`` option and adds an absolute lifetime cap plus periodic
+# session-id rotation, all secure by default and individually
+# disable-able with ``None`` (see ``zolvane.app.App``).
+DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60.0
+DEFAULT_MAX_LIFETIME_SECONDS = 24 * 60 * 60.0
+DEFAULT_ROTATION_INTERVAL_SECONDS = 60 * 60.0
+# How long a rotated-away id stays valid as an alias for the same
+# session. Bounded and short: it exists so in-flight requests and a
+# second tab still holding the old id can learn the new one from
+# their next response instead of losing the session, not as a
+# second credential. Not an ``App`` option — the trade-off is the
+# framework's to keep small (ADR 0014).
+DEFAULT_ROTATION_GRACE_SECONDS = 60.0
+# Backwards-compatible alias for the pre-M3b name.
+DEFAULT_TTL_SECONDS = DEFAULT_IDLE_TIMEOUT_SECONDS
+
+
+def _validate_seconds(name: str, value: float | None) -> float | None:
+    """Validate an optional duration: ``None`` or positive finite."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a positive number of seconds or None: {value!r}")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{name} must be a positive number of seconds or None: {value!r}")
+    return seconds
 
 
 class UploadedFile:
@@ -161,6 +189,7 @@ class Session:
         *,
         client_host: str | None = None,
         principal: str | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.id = session_id
         self.path = path
@@ -252,6 +281,15 @@ class Session:
         # refuses to start more than the app's
         # ``max_concurrent_streams`` at once.
         self.active_streams: int = 0
+        # Background stream tasks running for this session (M3b):
+        # registered by the server so expiry can cancel them instead
+        # of letting a generator run on for a session that no longer
+        # exists. The server also keeps its own strong references.
+        self.stream_tasks: set[asyncio.Task[None]] = set()
+        # True once the session has expired/been discarded and its
+        # state freed (M3b): publishers and stream consumers check
+        # this instead of resurrecting buffers on a dead session.
+        self.closed: bool = False
         # Per-session dispatch serialisation (Phase 9): the server
         # holds this lock around one whole event dispatch and around
         # a stream's completion render, so two dispatches — from two
@@ -269,9 +307,19 @@ class Session:
         # thread's loop, so it fails fast when the lock is already
         # held rather than hanging (see server.dispatch_event).
         self.lock = asyncio.Lock()
-        now = time.monotonic()
+        # Monotonic clock for expiry arithmetic (M3b). The store
+        # injects its clock so tests can drive expiry/rotation with
+        # a fake clock; direct constructions use the real one.
+        self._clock = clock if clock is not None else time.monotonic
+        now = self._clock()
+        # Absolute-lifetime anchor: fixed at creation, NOT moved by
+        # activity or by id rotation.
         self.created_at = now
+        # Idle-expiry anchor: last activity (see ``touch``).
         self.last_seen = now
+        # When the current session id was issued (creation or last
+        # rotation); drives the rotation schedule.
+        self.id_issued_at = now
 
     def stream_state(self, key: str, initial_text: str = "") -> StreamState:
         """Return the sequencing state for ``key``, creating it if needed.
@@ -308,9 +356,17 @@ class Session:
             state.published_length = len(buffer)
         return buffer, buffer[: state.published_length], state.seq
 
-    def touch(self) -> None:
-        """Mark the session as active (resets the idle-expiry clock)."""
-        self.last_seen = time.monotonic()
+    def touch(self, now: float | None = None) -> None:
+        """Mark the session as active (resets the idle-expiry clock).
+
+        Activity is defined by the server (ADR 0014): a validated
+        WebSocket event message, a tree fetch, a successful upload,
+        stream chunk progress, and renders. SSE connect/keep-alives,
+        WebSocket handshakes, auth re-checks and refused requests
+        deliberately do NOT touch — an open-but-idle tab must still
+        idle-expire.
+        """
+        self.last_seen = self._clock() if now is None else now
 
     def drain_effects(self) -> list[dict[str, Any]]:
         """Return the queued one-shot effects and clear the queue.
@@ -324,23 +380,167 @@ class Session:
         self.effects = []
         return effects
 
-    def is_expired(self, ttl_seconds: float, now: float | None = None) -> bool:
-        current = time.monotonic() if now is None else now
-        return current - self.last_seen > ttl_seconds
+    def is_idle_expired(self, idle_timeout: float | None, now: float | None = None) -> bool:
+        if idle_timeout is None:
+            return False
+        current = self._clock() if now is None else now
+        return current - self.last_seen > idle_timeout
+
+    def is_absolute_expired(self, max_lifetime: float | None, now: float | None = None) -> bool:
+        if max_lifetime is None:
+            return False
+        current = self._clock() if now is None else now
+        return current - self.created_at > max_lifetime
+
+    def is_expired(
+        self,
+        idle_timeout: float | None = DEFAULT_IDLE_TIMEOUT_SECONDS,
+        max_lifetime: float | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """Whether the session is expired under either bound (M3b).
+
+        The pre-M3b call shape ``is_expired(ttl_seconds)`` still
+        works: the first argument is the idle timeout.
+        """
+        return self.is_idle_expired(idle_timeout, now) or self.is_absolute_expired(
+            max_lifetime, now
+        )
+
+    def expiry_deadline(
+        self, idle_timeout: float | None, max_lifetime: float | None
+    ) -> float | None:
+        """The monotonic instant the session expires, or None.
+
+        The earlier of the idle deadline (``last_seen`` + timeout;
+        moves with activity) and the absolute deadline
+        (``created_at`` + lifetime; never moves). Used by the
+        server's connection watchers to terminate WS/SSE channels
+        to an expiring session.
+        """
+        deadlines = []
+        if idle_timeout is not None:
+            deadlines.append(self.last_seen + idle_timeout)
+        if max_lifetime is not None:
+            deadlines.append(self.created_at + max_lifetime)
+        return min(deadlines) if deadlines else None
+
+    def rotation_due(self, rotation_interval: float | None, now: float | None = None) -> bool:
+        """Whether the current id is old enough to rotate (M3b)."""
+        if rotation_interval is None or self.closed:
+            return False
+        current = self._clock() if now is None else now
+        return current - self.id_issued_at >= rotation_interval
+
+    def close(self) -> None:
+        """Free the session's state and stop its background work.
+
+        Called by the store when the session expires or is
+        discarded (M3b): stream batch timers and generator tasks
+        are cancelled, SSE subscribers are dropped, and uploads,
+        stream buffers and user state are released even if a
+        closure (an open connection, a running handler) still
+        references the object. Containers are rebound rather than
+        cleared in place, so a handler that captured ``page.state``
+        finishes against its own dict instead of a wiped one.
+        Idempotent.
+        """
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            current: asyncio.Task[Any] | None = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        for state in self.stream_states.values():
+            if state.timer is not None and state.timer is not current:
+                state.timer.cancel()
+            state.timer = None
+            if state.batcher is not None:
+                state.batcher.clear()
+        for task in list(self.stream_tasks):
+            if task is not current and not task.done():
+                task.cancel()
+        self.stream_tasks = set()
+        self.sse_queues = set()
+        self.uploads = {}
+        self.streams = {}
+        self.stream_states = {}
+        self.state = {}
+        self.inputs = {}
+        self.input_specs = {}
+        self.modals = {}
+        self.effects = []
+        self.tree = None
+        self.handlers = {}
+        self.elements = {}
+        self.validated_fields = set()
+        self.submitted_forms = set()
+        self.form_errors = {}
+        self.ui_state = {}
+        self.forms = {}
+        self.submit_forms = {}
+        self.stream_targets = {}
 
 
 class SessionStore:
-    """Creates, looks up and expires :class:`Session` objects.
+    """Creates, looks up, expires and rotates :class:`Session` objects.
 
     Sessions live in process memory only: the default deployment is a
     single worker process (see docs/ARCHITECTURE.md).
+
+    Lifetime policy (M3b, ADR 0014), each bound disable-able with
+    ``None``:
+
+    * ``idle_timeout`` — expire after this many seconds without
+      activity (default 30 minutes, the pre-M3b internal TTL).
+    * ``max_lifetime`` — expire this many seconds after creation
+      however active the session is (default 24 hours), so a leaked
+      id kept alive by an attacker's own activity still dies.
+    * ``rotation_interval`` — rotate the session id once it is this
+      old, on the next activity that can carry the new id back to
+      the client (default 1 hour). The old id stays valid as an
+      alias for ``rotation_grace`` seconds (default 60) so in-flight
+      requests and other tabs can adopt the new id, then it is gone.
+
+    Reaping is lazy — on lookup, on creation, and before cap counts
+    — plus opportunistic: the server's WS/SSE connection watchers
+    check the expiry deadline while a channel is open. There is no
+    background thread or timer task per session, and expired
+    sessions (and expired aliases) never count against the caps.
+    ``clock`` is injectable so expiry/rotation are testable with a
+    fake clock and no real sleeps.
     """
 
-    def __init__(self, ttl_seconds: float = DEFAULT_TTL_SECONDS) -> None:
-        if ttl_seconds <= 0:
-            raise ValueError("ttl_seconds must be positive")
-        self._ttl_seconds = ttl_seconds
+    def __init__(
+        self,
+        idle_timeout: float | None = DEFAULT_IDLE_TIMEOUT_SECONDS,
+        *,
+        max_lifetime: float | None = DEFAULT_MAX_LIFETIME_SECONDS,
+        rotation_interval: float | None = DEFAULT_ROTATION_INTERVAL_SECONDS,
+        rotation_grace: float = DEFAULT_ROTATION_GRACE_SECONDS,
+        clock: Callable[[], float] | None = None,
+        ttl_seconds: float | None = None,
+    ) -> None:
+        # Pre-M3b spelling: ttl_seconds was the internal idle TTL.
+        # Kept as an alias so existing constructions (tests, tools)
+        # keep their meaning; it wins over idle_timeout when given.
+        if ttl_seconds is not None:
+            idle_timeout = ttl_seconds
+        self.idle_timeout = _validate_seconds("idle_timeout", idle_timeout)
+        self.max_lifetime = _validate_seconds("max_lifetime", max_lifetime)
+        self.rotation_interval = _validate_seconds("rotation_interval", rotation_interval)
+        grace = _validate_seconds("rotation_grace", rotation_grace)
+        self.rotation_grace = 0.0 if grace is None else grace
+        self._clock = clock if clock is not None else time.monotonic
         self._sessions: dict[str, Session] = {}
+        # Rotated-away id -> (session, alias expiry instant). At most
+        # one alias per session: a later rotation replaces it.
+        self._aliases: dict[str, tuple[Session, float]] = {}
+
+    def now(self) -> float:
+        """The store's monotonic clock (injectable for tests)."""
+        return self._clock()
 
     def create(
         self, path: str, *, client_host: str | None = None, principal: str | None = None
@@ -349,44 +549,129 @@ class SessionStore:
         self.prune_expired()
         session_id = secrets.token_urlsafe(32)
         session = Session(
-            session_id=session_id, path=path, client_host=client_host, principal=principal
+            session_id=session_id,
+            path=path,
+            client_host=client_host,
+            principal=principal,
+            clock=self._clock,
         )
         self._sessions[session_id] = session
         return session
 
+    def _expired(self, session: Session, now: float) -> bool:
+        """Whether ``session`` is expired at ``now``.
+
+        Idle expiry is deferred while a dispatch holds the session
+        lock: a handler running past the idle deadline is activity
+        in progress, and its completion touch resets the clock.
+        Absolute expiry is never deferred — that is its point.
+        """
+        if session.is_absolute_expired(self.max_lifetime, now):
+            return True
+        if session.is_idle_expired(self.idle_timeout, now):
+            return not session.lock.locked()
+        return False
+
+    def _remove(self, session: Session) -> None:
+        """Drop ``session`` and its alias (if any) and free its state."""
+        if self._sessions.get(session.id) is session:
+            del self._sessions[session.id]
+        for alias_id, (alias_session, _deadline) in list(self._aliases.items()):
+            if alias_session is session:
+                del self._aliases[alias_id]
+        session.close()
+
     def get(self, session_id: str) -> Session | None:
         """Return the live session for ``session_id``, or ``None``.
 
-        Unknown ids and expired sessions both return ``None``; an expired
-        session is removed from the store as a side effect.
+        ``session_id`` may be the current id or a rotated-away id
+        still inside its grace window. Unknown ids, expired
+        sessions and expired aliases all return ``None``; an expired
+        session is removed (and its state freed) as a side effect,
+        so callers answer exactly as for an unknown session.
         """
+        now = self._clock()
         session = self._sessions.get(session_id)
         if session is None:
-            return None
-        if session.is_expired(self._ttl_seconds):
-            del self._sessions[session_id]
+            alias = self._aliases.get(session_id)
+            if alias is None:
+                return None
+            session, alias_deadline = alias
+            if now > alias_deadline:
+                del self._aliases[session_id]
+                return None
+        if session.closed or self._expired(session, now):
+            self._remove(session)
             return None
         return session
 
     def discard(self, session_id: str) -> None:
-        self._sessions.pop(session_id, None)
+        """Drop the session for ``session_id`` (current id or alias)."""
+        session = self._sessions.get(session_id)
+        if session is None:
+            alias = self._aliases.get(session_id)
+            if alias is None:
+                return
+            session = alias[0]
+        self._remove(session)
 
     def prune_expired(self) -> int:
-        """Drop every expired session; returns how many were removed."""
-        expired = [
-            session_id
-            for session_id, session in self._sessions.items()
-            if session.is_expired(self._ttl_seconds)
-        ]
-        for session_id in expired:
-            del self._sessions[session_id]
+        """Drop every expired session; returns how many were removed.
+
+        Also drops expired rotation aliases. Called lazily on
+        creation and before every cap count, so expired sessions
+        never block new ones and memory stays bounded by the caps
+        plus one grace alias per live session.
+        """
+        now = self._clock()
+        expired = [session for session in self._sessions.values() if self._expired(session, now)]
+        for session in expired:
+            self._remove(session)
+        for alias_id, (_session, deadline) in list(self._aliases.items()):
+            if now > deadline:
+                del self._aliases[alias_id]
         return len(expired)
+
+    def rotate_if_due(self, session: Session) -> bool:
+        """Rotate ``session``'s id if it is old enough; return success.
+
+        The session object — state, principal binding, uploads,
+        stream buffers, sequence numbers — is untouched; only the
+        id changes. The old id becomes a grace alias (see the class
+        docstring). Rotation never extends the absolute lifetime:
+        ``created_at`` does not move. Callers deliver the new id to
+        the client in the response that triggered the rotation
+        (WebSocket reply, tree fetch, upload response); a client
+        that never adopts it loses the session when the grace
+        window ends, exactly as if it had expired.
+        """
+        now = self._clock()
+        if self._sessions.get(session.id) is not session:
+            return False
+        if session.closed or self._expired(session, now):
+            return False
+        if not session.rotation_due(self.rotation_interval, now):
+            return False
+        old_id = session.id
+        new_id = secrets.token_urlsafe(32)
+        del self._sessions[old_id]
+        self._sessions[new_id] = session
+        session.id = new_id
+        session.id_issued_at = now
+        # One alias per session: drop any previous rotated-away id.
+        for alias_id, (alias_session, _deadline) in list(self._aliases.items()):
+            if alias_session is session:
+                del self._aliases[alias_id]
+        if self.rotation_grace > 0:
+            self._aliases[old_id] = (session, now + self.rotation_grace)
+        return True
 
     def live_count(self) -> int:
         """The number of live sessions, after reaping expired ones.
 
         Used by the server to enforce the app's ``max_sessions`` cap
         (Phase 6): expired sessions never count against the cap.
+        Rotation aliases are not sessions and never count either.
         """
         self.prune_expired()
         return len(self._sessions)

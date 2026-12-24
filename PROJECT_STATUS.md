@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M3a auth hook + principal binding built and verified locally, independent review pending; M2 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M3b session expiry/rotation built and verified locally, independent review pending; M3a PASS; M2 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1010,6 +1010,26 @@ test-suite and a coverage-pragma comment only).
   the real frontend is the browser-only proof). Remaining
   honestly: ids still in URLs/proxy logs, no login/user store,
   SSE revocation latency ≤ one keep-alive interval.
+- **M3b — session expiry/rotation hardening (2026-12-25):**
+  additive `App(session_idle_timeout=1800, session_max_lifetime=
+  86400, session_rotation_interval=3600)`, each `None`-disable-able
+  (ADR 0014). Secure-by-default fork: absolute 24 h cap and hourly
+  id rotation are ON by default (behaviour change vs b3; opt-out
+  documented). Activity = validated event/tree fetch/upload/
+  stream progress; SSE keep-alives and handshakes do not count.
+  Expired = gone (state/uploads/streams freed, stream tasks
+  cancelled, generic unknown-session answers, WS/SSE terminated
+  within ~15 s by watchers; lazy reaping, no background thread).
+  Rotation preserves state + principal binding, 60 s grace alias,
+  replies/responses carry current `session_id`; frontend adopts
+  transparently and restarts fresh with a notice on expiry.
+  Fake-clock tests throughout. Suite: pytest **366 passed, 7
+  skipped** (350 + 16 new); vitest **90 passed** (86 + 4 new);
+  ruff/format/mypy strict/tsc/eslint clean. No browser check run
+  locally — independent Chromium review pending. Remaining
+  honestly: ids still in URLs/proxy logs (rotation bounds, not
+  stops, the leak), active-replay attacker without `auth` bounded
+  only by absolute cap, channel expiry enforced within ~15 s.
 
 ## Test status
 

@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Session expiry + id rotation (M3b):** additive `App` options
+  `session_idle_timeout` (default 1800 s — the previous internal
+  TTL, now configurable), `session_max_lifetime` (default
+  86400 s absolute cap, however active the session is), and
+  `session_rotation_interval` (default 3600 s; the id rotates on
+  activity, state and principal binding preserved, old id valid
+  for a 60-second grace window). Each bound can be disabled with
+  `None`. Activity is a validated event, tree fetch, successful
+  upload, or stream progress — SSE keep-alives do not count.
+  Expired sessions are freed (state/uploads/streams, stream tasks
+  cancelled), answer exactly like unknown sessions, and their
+  WS/SSE channels terminate within ~15 s; reaping is lazy plus
+  connection watchers, no background thread. Replies/responses
+  carry the current `session_id`; the bundled frontend adopts
+  rotated ids transparently and starts a fresh session with a
+  visible notice on expiry. Behaviour change vs 0.1.0b3:
+  sessions now die at 24 h by default and ids rotate hourly —
+  see ADR 0014 for the trade-offs and opt-outs.
+
 - **Auth hook + session/principal separation (M3a):** additive
   `App(auth=callable)` — the hook receives an `AuthRequest`
   (method, path, headers, cookies, client host; new export) and

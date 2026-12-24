@@ -167,6 +167,30 @@ M3a auth hook (see ADR 0013):
   pre-M3a bearer-session model. The framework sets no auth
   cookies; credentials are whatever the hook reads (cookies set by
   a login service/proxy, proxy-injected headers).
+
+M3b session expiry/rotation (see ADR 0014):
+
+* **Idle + absolute expiry.** Sessions expire after
+  ``App(session_idle_timeout=...)`` seconds without activity
+  (default 1800) and ``App(session_max_lifetime=...)`` seconds
+  after creation however active they are (default 86400); either
+  bound can be disabled with ``None``. Activity is a validated
+  WebSocket event, a tree fetch, a successful upload, or stream
+  progress — SSE keep-alives, handshakes and refused requests do
+  not count. An expired session is gone (state/uploads/stream
+  buffers freed, stream tasks cancelled, WS/SSE channels
+  terminated within one watcher poll) and scoped requests answer
+  exactly as for an unknown session.
+* **Id rotation.** Once an id is
+  ``App(session_rotation_interval=...)`` seconds old (default
+  3600), the next activity whose response can carry the new id
+  (WebSocket reply, tree fetch, upload response) rotates it; state
+  and principal binding are preserved and the bundled frontend
+  adopts the new id transparently. The old id stays valid as an
+  alias for a 60-second grace window (in-flight requests, other
+  tabs), then is gone. Rotation never extends the absolute
+  lifetime. Reaping is lazy (lookup/creation/cap counts) plus the
+  connection watchers — no background thread.
 """
 
 from __future__ import annotations
@@ -198,7 +222,7 @@ from starlette.responses import (
 )
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketDisconnected
 
 from zolvane._log_redaction import install_log_redaction, session_correlation_id
 from zolvane.app import App, AuthRequest
@@ -245,6 +269,14 @@ _MULTIPART_OVERHEAD_BYTES = 64 * 1024
 _MAX_QUEUED_SSE_EVENTS = 1000
 _MAX_PENDING_STREAM_ITEMS = 1000
 _MAX_WEBSOCKET_MESSAGE_BYTES = 1_048_576
+
+# M3b connection watchers: SSE keep-alive cadence, and the maximum
+# poll interval for the WebSocket expiry watcher. Expiry of an
+# open-but-idle channel is therefore enforced within ~15 s, the
+# same bound as M3a SSE auth revocation. Internal constants, not
+# public API; tests monkeypatch them instead of sleeping.
+_SSE_KEEPALIVE_SECONDS = 15.0
+_EXPIRY_POLL_SECONDS = 15.0
 
 # M2b stream batching + sequenced deltas. A generator that yields
 # rapidly used to publish one SSE ``stream`` frame per chunk, and
@@ -302,6 +334,10 @@ def _flush_stream(session: Session, stream_key: str, publish: _Publish) -> bool:
     atomic with respect to chunk appends, which is what keeps every
     frame's chunk a contiguous buffer segment.
     """
+    if session.closed:
+        # Expired/discarded mid-stream (M3b): buffers are freed and
+        # subscribers dropped; never resurrect stream state.
+        return False
     state = session.stream_state(stream_key)
     if state.timer is not None:
         timer, state.timer = state.timer, None
@@ -338,6 +374,8 @@ def _schedule_stream_flush(
     session: Session, stream_key: str, publish: _Publish, delay: float
 ) -> None:
     """Arm the batch-window timer for ``stream_key`` (once per batch)."""
+    if session.closed:
+        return
     state = session.stream_state(stream_key)
     if state.timer is not None:
         return
@@ -436,6 +474,11 @@ async def _consume_stream_chunks(
                 # outside the streaming machinery while idle, so the
                 # next delta continues the snapshot text exactly.
                 state.published_length = len(session.streams.get(stream_key, ""))
+            if session.closed:
+                # Expired/discarded while streaming (M3b): the
+                # session's state is freed; stop consuming instead
+                # of rebuilding buffers on a dead session.
+                return None, False
             previous = session.streams.get(stream_key, "")
             buffer = previous + chunk
             if len(buffer) > max_stream_chars:
@@ -456,6 +499,11 @@ async def _consume_stream_chunks(
                     False,
                 )
             session.streams[stream_key] = buffer
+            # Stream progress is activity (M3b, ADR 0014): a
+            # generator actively yielding keeps its session from
+            # idle-expiring; the absolute lifetime still caps it.
+            # A generator blocked between yields does not touch.
+            session.touch()
             add_pending(chunk)
     except asyncio.CancelledError:
         flush()
@@ -1225,7 +1273,17 @@ def create_app(
     # M1b: session ids are bearer credentials in request paths;
     # keep them out of uvicorn/app logs (see _log_redaction).
     install_log_redaction()
-    store = session_store if session_store is not None else SessionStore()
+    # M3b: the store carries the app's lifetime policy. An
+    # explicitly passed store (tests, tools) keeps its own policy.
+    store = (
+        session_store
+        if session_store is not None
+        else SessionStore(
+            idle_timeout=zolvane_app.session_idle_timeout,
+            max_lifetime=zolvane_app.session_max_lifetime,
+            rotation_interval=zolvane_app.session_rotation_interval,
+        )
+    )
     dist = frontend_dist if frontend_dist is not None else _discover_frontend_dist()
 
     # -- streaming machinery (Phase 4) -------------------------------------
@@ -1249,6 +1307,8 @@ def create_app(
         the session's current tree, so the visible cost of a drop is
         a reconnect, not lost state.
         """
+        if session.closed:
+            return
         for queue in list(session.sse_queues):
             try:
                 queue.put_nowait((event, data))
@@ -1395,6 +1455,11 @@ def create_app(
         # awaited). The lock is taken only here, at completion —
         # never while the generator runs — so a long stream does not
         # block the session's interactivity.
+        if session.closed:
+            # Expired/discarded while streaming (M3b): state is
+            # freed and subscribers dropped; do not re-render a
+            # dead session back into existence.
+            return
         async with session.lock:
             try:
                 zolvane_app.render(session)
@@ -1458,6 +1523,9 @@ def create_app(
         task = asyncio.ensure_future(run_stream(session, gen_fn, stream_key))
         stream_tasks.add(task)
         task.add_done_callback(stream_tasks.discard)
+        # M3b: expiry cancels the session's stream tasks.
+        session.stream_tasks.add(task)
+        task.add_done_callback(session.stream_tasks.discard)
 
     def build_reply(
         session: Session, old_tree: dict[str, Any] | None, new_tree: dict[str, Any]
@@ -1470,19 +1538,35 @@ def create_app(
         otherwise they get the tree reply too.
         """
         effects = session.drain_effects()
+        # M3b rotation adoption: every reply carries the session's
+        # current id, so a client whose id rotated (this dispatch,
+        # another tab, a tree fetch) learns the new id from the
+        # next reply instead of dying with the grace window. Older
+        # frontends ignore the extra field.
         if session.protocol >= 2 and old_tree is not None:
             ops = diff_trees(old_tree, new_tree)
             if ops is not None:
-                patch_reply: dict[str, Any] = {"type": "patch", "ops": ops, "effects": effects}
+                patch_reply: dict[str, Any] = {
+                    "type": "patch",
+                    "ops": ops,
+                    "effects": effects,
+                    "session_id": session.id,
+                }
                 tree_reply: dict[str, Any] = {
                     "type": "tree",
                     "tree": new_tree,
                     "effects": effects,
+                    "session_id": session.id,
                 }
                 if len(json.dumps(patch_reply)) < len(json.dumps(tree_reply)):
                     return patch_reply
                 return tree_reply
-        return {"type": "tree", "tree": new_tree, "effects": effects}
+        return {
+            "type": "tree",
+            "tree": new_tree,
+            "effects": effects,
+            "session_id": session.id,
+        }
 
     async def create_session(request: Request) -> Response:
         # Origin policy (Phase 9): session creation is state-creating
@@ -1620,6 +1704,9 @@ def create_app(
             return JSONResponse({"error": "unknown session"}, status_code=404)
         if not _binding_ok(principal, session):
             return _auth_refusal(403)
+        # M3b: a tree fetch is activity whose response carries the
+        # current id, so it is a rotation point.
+        store.rotate_if_due(session)
         async with session.lock:
             tree: dict[str, Any] | None
             try:
@@ -1814,7 +1901,11 @@ def create_app(
                 "error re-rendering after upload for session %s", session_correlation_id(session.id)
             )
             return JSONResponse({"error": "internal error after upload"}, status_code=500)
-        return JSONResponse({"ok": True, "file": metadata})
+        # M3b: rotate only on success — a refused upload must not
+        # strand the client with an id it never learned. The
+        # response carries the current id for adoption.
+        store.rotate_if_due(session)
+        return JSONResponse({"ok": True, "file": metadata, "session_id": session.id})
 
     async def session_events(request: Request) -> Response:
         """SSE channel for one session (Phase 4 streaming).
@@ -1827,11 +1918,11 @@ def create_app(
         ~15 seconds of silence. Keep-alives deliberately do NOT touch
         the session (Phase 6): an idle SSE connection must not keep a
         session alive forever — expiry is driven by real activity
-        (events, tree fetches, uploads, stream progress). When the
-        session does expire, its stream events simply stop; the
+        (events, tree fetches, uploads, stream progress) and by the
+        absolute lifetime cap (M3b). When the session expires, the
+        keep-alive tick ends this stream within one interval; the
         client's next tree fetch or event gets the usual
-        unknown/expired-session error and it reloads into a fresh
-        session.
+        unknown/expired-session error and it starts a fresh session.
         """
         # Auth (M3a) at connect, before the session lookup; the
         # captured request view is re-checked on every keep-alive
@@ -1856,12 +1947,21 @@ def create_app(
             maxsize=_MAX_QUEUED_SSE_EVENTS
         )
         session.sse_queues.add(queue)
+        connected_id = request.path_params["session_id"]
 
         async def event_stream() -> Any:
             try:
+                if connected_id != session.id:
+                    # Connected via a rotated-away id still in its
+                    # grace window (M3b): tell the client the
+                    # current id so its next reconnect uses it.
+                    # Older frontends ignore the unknown event.
+                    yield (f"event: session\ndata: {json.dumps({'session_id': session.id})}\n\n")
                 while True:
                     try:
-                        event, data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        event, data = await asyncio.wait_for(
+                            queue.get(), timeout=_SSE_KEEPALIVE_SECONDS
+                        )
                     except asyncio.TimeoutError:
                         # asyncio.TimeoutError, not the builtin: on Python
                         # 3.10 wait_for raises the asyncio class, which was
@@ -1870,6 +1970,14 @@ def create_app(
                         # (it is an alias of the builtin from 3.11 on).
                         if queue not in session.sse_queues:
                             return  # dropped as a slow consumer (Phase 9)
+                        if store.get(session.id) is not session:
+                            # Expired/discarded (M3b): end the stream
+                            # instead of keep-aliving a dead session.
+                            # The client's reconnect gets the usual
+                            # unknown-session 404. Note this check
+                            # does not touch the session — keep-alives
+                            # are not activity.
+                            return
                         if zolvane_app.auth is not None:
                             # M3a keep-alive re-check: credentials
                             # revoked/expired since connect (or a
@@ -1936,6 +2044,42 @@ def create_app(
             await websocket.send_json({"type": "error", "message": "forbidden"})
             await websocket.close(code=1008)
             return
+
+        # Bind for the watcher/error-reply closures: ``session`` is
+        # reassigned per message, this object never changes.
+        bound_session = session
+
+        async def expiry_watcher() -> None:
+            """Terminate this socket when the session expires (M3b).
+
+            Sleeps until the session's expiry deadline, polling at
+            most every ``_EXPIRY_POLL_SECONDS`` because activity
+            moves the idle deadline (and tests drive a fake clock).
+            Idle expiry is deferred while a dispatch holds the
+            session lock (``store.get`` encodes that); absolute
+            expiry is not. Closing here makes the main loop's
+            receive raise disconnect; the client then reconnects,
+            learns the session is gone, and starts fresh. The
+            watcher never touches the session — an open socket is
+            not activity.
+            """
+            while True:
+                deadline = bound_session.expiry_deadline(store.idle_timeout, store.max_lifetime)
+                if deadline is None:
+                    return
+                remaining = deadline - store.now()
+                if remaining <= 0:
+                    if store.get(bound_session.id) is bound_session:
+                        # Idle deadline passed mid-dispatch: deferred
+                        # until the dispatch's touch lands. Recheck.
+                        await asyncio.sleep(_EXPIRY_POLL_SECONDS)
+                        continue
+                    with contextlib.suppress(Exception):
+                        await websocket.close(code=1008)
+                    return
+                await asyncio.sleep(min(remaining, _EXPIRY_POLL_SECONDS))
+
+        watcher = asyncio.ensure_future(expiry_watcher())
         try:
             while True:
                 raw = await websocket.receive_text()
@@ -1965,6 +2109,10 @@ def create_app(
                     await websocket.close(code=1008)
                     return
                 session = live_session
+                # The id we connected with may be a grace alias, or
+                # another tab may have rotated it (M3b): track the
+                # current id so later lookups and log tags use it.
+                session_id = session.id
                 if zolvane_app.auth is not None:
                     # M3a per-message re-check: the hook runs again
                     # on the handshake credentials, so revocation or
@@ -1982,25 +2130,39 @@ def create_app(
                         )
                         await websocket.close(code=1011 if msg_error == 500 else 1008)
                         return
+
+                # Error replies from here on carry the current
+                # session id (M3b rotation adoption): binding was
+                # verified for this message, so telling this client
+                # the current id leaks nothing it may not hold.
+                def error_reply(text: str, current: Session = bound_session) -> dict[str, Any]:
+                    return {"type": "error", "message": text, "session_id": current.id}
+
                 try:
                     data: Any = json.loads(raw)
                 except json.JSONDecodeError:
-                    await websocket.send_json(
-                        {"type": "error", "message": "message is not valid JSON"}
-                    )
+                    await websocket.send_json(error_reply("message is not valid JSON"))
                     continue
                 try:
                     message = validate_event_message(data)
                 except ValueError as exc:
-                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    await websocket.send_json(error_reply(str(exc)))
                     continue
+                # A validated event from the bound principal is
+                # activity (M3b): touch before dispatch so a long
+                # handler cannot idle-expire mid-flight, and rotate
+                # the id first if it is due — the reply (tree,
+                # patch or error) carries the new id.
+                session.touch()
+                store.rotate_if_due(session)
+                session_id = session.id
                 old_tree = session.tree
                 try:
                     tree = await dispatch_event_async(
                         zolvane_app, session, message, start_stream=start_stream
                     )
                 except DispatchError as exc:
-                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    await websocket.send_json(error_reply(str(exc)))
                     continue
                 except Exception:
                     # Handler/builder bug: log the traceback server-side,
@@ -2010,16 +2172,22 @@ def create_app(
                         session_correlation_id(session_id),
                     )
                     await websocket.send_json(
-                        {
-                            "type": "error",
-                            "message": "internal error while handling the event",
-                        }
+                        error_reply("internal error while handling the event")
                     )
                     continue
                 session.touch()
-                await websocket.send_json(build_reply(session, old_tree, tree))
-        except WebSocketDisconnect:
+                try:
+                    await websocket.send_json(build_reply(session, old_tree, tree))
+                except RuntimeError:
+                    # The expiry watcher (or the client) closed the
+                    # socket while dispatching; nothing to reply to.
+                    return
+        except (WebSocketDisconnect, WebSocketDisconnected):
+            # Client went away, or the expiry watcher closed the
+            # socket under a send (M3b): either way we are done.
             return
+        finally:
+            watcher.cancel()
 
     async def spa_fallback(request: Request) -> Response:
         if dist is None:

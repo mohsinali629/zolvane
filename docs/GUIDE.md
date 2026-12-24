@@ -173,8 +173,10 @@ def profile(page: ui.Page) -> None:
 - State is **never shared** between sessions: there is no API path by
   which one session's dict is visible to another.
 - State lives **in the server process's memory**. Sessions expire
-  after **30 minutes idle** and are gone when the process restarts.
-  Persist anything that must survive in your own database or files.
+  after **30 minutes idle** and **24 hours absolutely** by default
+  (both configurable — see *Session lifetime* below), and are gone
+  when the process restarts. Persist anything that must survive
+  in your own database or files.
 - A session id is a **bearer capability**: whoever holds it owns the
   session. The frontend keeps it in the browser's `sessionStorage`,
   so it does not appear in the page URL — but it is sent in API,
@@ -495,6 +497,22 @@ no built-in login, user store, or cookie issuance; see
 [DEPLOYMENT.md](DEPLOYMENT.md) for cookie-flag guidance and
 [THREAT_MODEL.md](THREAT_MODEL.md) for what this does and does not
 close.
+
+### Session lifetime
+
+By default (M3b) a session expires after 30 minutes without
+activity (`session_idle_timeout=1800`) and 24 hours after creation
+however active it is (`session_max_lifetime=86400`), and its id
+rotates hourly on activity (`session_rotation_interval=3600`) —
+the frontend adopts the new id transparently, state and principal
+binding preserved, with a 60-second grace window for the old id.
+Activity means a validated event, a tree fetch, a successful
+upload, or stream progress; an open-but-idle tab does not keep its
+session alive. On expiry the frontend starts a fresh session with
+a visible notice (state resets). Each bound can be tuned or
+disabled with `None` — e.g. a wall dashboard might set
+`session_max_lifetime=None`, accepting that a leaked id then lives
+as long as the session does. See ADR 0014 for the trade-offs.
 
 ### Running and deploying
 

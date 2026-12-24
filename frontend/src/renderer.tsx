@@ -158,6 +158,12 @@ export interface ViewEnv {
   sessionId?: string | null;
   /** Reports an upload failure to the app shell's error banner. */
   onUploadError?: (message: string) => void;
+  /**
+   * Adopts a rotated session id reported by the upload response
+   * (M3b): the server may rotate the id on activity, and every
+   * response that can carry the current id does.
+   */
+  onSessionId?: (sessionId: string) => void;
 }
 
 function childrenOf(node: UINode, env: ViewEnv): ReactNode {
@@ -756,6 +762,20 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
           env.onUploadError?.(message);
           return;
         }
+        // Adopt a rotated session id if the response carries one
+        // (M3b) before the change event goes out.
+        try {
+          const payload = (await response.json()) as {
+            session_id?: unknown;
+          };
+          if (typeof payload.session_id === "string" && payload.session_id) {
+            env.onSessionId?.(payload.session_id);
+          }
+        } catch {
+          // Older servers may not send a JSON body here; the
+          // WebSocket reply to the change event also carries the
+          // current id, so adoption still happens there.
+        }
         // The file is stored server-side; the normal change event now
         // runs on_change and re-renders through the usual dispatch.
         env.send(eventMessageFor(node, "change", file.name));
@@ -1346,14 +1366,16 @@ export function TreeView({
   busyIds,
   sessionId,
   onUploadError,
+  onSessionId,
 }: {
   tree: UITree;
   send: SendEvent;
   busyIds?: ReadonlySet<string>;
   sessionId?: string | null;
   onUploadError?: (message: string) => void;
+  onSessionId?: (sessionId: string) => void;
 }) {
-  const env: ViewEnv = { send, busyIds, sessionId, onUploadError };
+  const env: ViewEnv = { send, busyIds, sessionId, onUploadError, onSessionId };
   const sidebars = tree.children.filter((node) => node.type === "sidebar");
   if (sidebars.length === 0) {
     return (

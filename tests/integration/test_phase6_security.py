@@ -273,9 +273,14 @@ def test_session_expiring_with_open_modal_rejects_further_events() -> None:
         reply = ws.receive_json()
         modal = next(node for node in reply["tree"]["children"] if node["type"] == "modal")
         time.sleep(0.7)  # the session idle-expires while the modal is open
-        ws.send_json({"type": "event", "element_id": modal["id"], "event": "close"})
-        reply = ws.receive_json()
-        assert reply == {"type": "error", "message": "session expired"}
-        with pytest.raises(WebSocketDisconnect) as excinfo:
-            ws.receive_json()
-        assert excinfo.value.code == 1008
+        # M3b: proactive watcher close, or session-expired error +
+        # close on the next message; never a dispatch.
+        try:
+            ws.send_json({"type": "event", "element_id": modal["id"], "event": "close"})
+            reply = ws.receive_json()
+            assert reply == {"type": "error", "message": "session expired"}
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                ws.receive_json()
+            assert excinfo.value.code == 1008
+        except WebSocketDisconnect as excinfo:
+            assert excinfo.code == 1008

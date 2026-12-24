@@ -186,6 +186,30 @@ shows the frontend's generic creation-failed error; sending
 signed-out visitors to a login page is the proxy/login service's
 job.
 
+## Session lifetime
+
+Sessions expire and their ids rotate by default (M3b, ADR 0014);
+tune or disable each bound in the `App(...)` constructor:
+
+- `session_idle_timeout=1800` — seconds without activity (a
+  validated event, tree fetch, successful upload, or stream
+  progress; SSE keep-alives and open-but-idle tabs do not count)
+  before the session is dropped.
+- `session_max_lifetime=86400` — absolute cap from creation,
+  however active. A wall dashboard/kiosk that must run for days
+  should raise this or set `None` — and accept that a leaked id
+  then lives as long as the session does.
+- `session_rotation_interval=3600` — the id rotates on activity
+  once this old; the bundled frontend adopts the new id
+  transparently, and the old id works for a 60-second grace
+  window. Non-browser clients must adopt `session_id` from
+  replies/responses or disable rotation.
+
+An expired session's state is gone; the frontend starts a fresh
+session with a visible notice. Behind a proxy, remember session
+ids appear in proxy access logs — rotation bounds how long a
+logged id stays useful, it does not keep it out of the log.
+
 ## In front of the server
 
 The server enforces resource caps (live sessions, per-client and

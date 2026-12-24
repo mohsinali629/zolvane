@@ -30,6 +30,15 @@
  *  4. On WebSocket close, retry with backoff (3 attempts: ~0.5s, 1s, 2s).
  *     If reconnecting fails, fetch the session's latest tree over HTTP so
  *     the user at least sees their last known state.
+ *  5. Session-id rotation (M3b): the server rotates the id on
+ *     activity once it is old enough; every reply/response that can
+ *     carry the current id does (WebSocket replies, tree fetch,
+ *     upload response, an SSE "session" event when connecting via
+ *     a grace alias). Adoption updates sessionStorage and reopens
+ *     the SSE channel under the new id; the WebSocket stays open.
+ *     If the session itself expires (idle/absolute), the server
+ *     says so and the shell starts a fresh session transparently,
+ *     with a visible notice — state resets, no reload needed.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -97,13 +106,28 @@ async function createSession(
   return (await response.json()) as CreatedSession;
 }
 
-async function fetchTree(sessionId: string): Promise<UITree | null> {
+interface FetchedTree {
+  tree: UITree;
+  /** Current session id (M3b rotation); null from older servers. */
+  sessionId: string | null;
+}
+
+async function fetchTree(sessionId: string): Promise<FetchedTree | null> {
   const response = await fetch(`/api/sessions/${sessionId}/tree`);
   if (!response.ok) {
     return null;
   }
-  const payload = (await response.json()) as { tree: UITree };
-  return payload.tree;
+  const payload = (await response.json()) as {
+    tree: UITree;
+    session_id?: unknown;
+  };
+  return {
+    tree: payload.tree,
+    sessionId:
+      typeof payload.session_id === "string" && payload.session_id
+        ? payload.session_id
+        : null,
+  };
 }
 
 export default function App() {
@@ -140,6 +164,9 @@ export default function App() {
   // the current tree outside React state updaters.
   const treeRef = useRef<UITree | null>(null);
   const streamSyncRef = useRef(createStreamSyncState());
+  const adoptSessionIdRef = useRef<(sessionId: string) => void>(() => {});
+  const restartSessionRef = useRef<() => void>(() => {});
+  const restartingRef = useRef(false);
   const resyncInFlightRef = useRef(false);
   const resyncPendingRef = useRef(false);
   const appThemeAppliedRef = useRef(false);
@@ -212,7 +239,10 @@ export default function App() {
             return;
           }
           if (restored) {
-            commitTree(restored);
+            if (restored.sessionId) {
+              adoptSessionIdRef.current(restored.sessionId);
+            }
+            commitTree(restored.tree);
           }
           attempts += 1;
           if (
@@ -300,6 +330,9 @@ export default function App() {
           return next;
         });
       }
+      if (message.session_id) {
+        adoptSessionIdRef.current(message.session_id);
+      }
       if (message.type === "tree") {
         commitTree(message.tree);
         setError(null);
@@ -311,11 +344,22 @@ export default function App() {
         }
         setError(null);
         pushEffects(message.effects);
+      } else if (
+        message.message === "session expired" ||
+        message.message === "unknown session"
+      ) {
+        // The session is gone (idle/absolute expiry, M3b): start a
+        // fresh one instead of leaving a dead page. The restart
+        // shows a notice; state resets.
+        restartSessionRef.current();
       } else {
         setError(message.message);
       }
     };
     socket.onclose = () => {
+      if (socketRef.current !== socket) {
+        return; // superseded socket (restart/unmount): not a drop
+      }
       setConnected(false);
       // No reply will ever arrive for sends outstanding on a closed
       // socket — clear their busy state rather than leaving buttons
@@ -334,7 +378,10 @@ export default function App() {
       // Out of retries: restore the last known tree over HTTP.
       void fetchTree(sessionId).then((restored) => {
         if (restored) {
-          commitTree(restored);
+          if (restored.sessionId) {
+            adoptSessionIdRef.current(restored.sessionId);
+          }
+          commitTree(restored.tree);
         }
         setError(
           "Connection to the server was lost. Showing the last known state — reload the page to reconnect.",
@@ -372,6 +419,18 @@ export default function App() {
           void resyncTree(id);
         }
       };
+      // Connected via a rotated-away id in its grace window (M3b):
+      // the server names the current id so reconnects use it.
+      source.addEventListener("session", (event: MessageEvent<string>) => {
+        try {
+          const data = JSON.parse(event.data) as Record<string, unknown>;
+          if (typeof data.session_id === "string" && data.session_id) {
+            adoptSessionIdRef.current(data.session_id);
+          }
+        } catch {
+          // Ignore malformed payloads.
+        }
+      });
       source.addEventListener("stream", (event: MessageEvent<string>) => {
         let data: unknown;
         try {
@@ -474,6 +533,94 @@ export default function App() {
     },
     [resyncTree],
   );
+
+  // Adopt a rotated session id (M3b): update storage/state and
+  // reopen the SSE channel under the new id (the old channel would
+  // keep working server-side, but its EventSource reconnect URL
+  // still names the old id, which dies with the grace window).
+  // The WebSocket stays open — the server tracks the current id
+  // per connection. No-op when the id is unchanged.
+  const adoptSessionId = useCallback(
+    (nextId: string) => {
+      if (!nextId || sessionIdRef.current === nextId) {
+        return;
+      }
+      sessionIdRef.current = nextId;
+      setSessionId(nextId);
+      try {
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextId);
+        window.sessionStorage.setItem(
+          SESSION_PATH_STORAGE_KEY,
+          window.location.pathname,
+        );
+      } catch {
+        // Storage unavailable: adoption still applies in memory.
+      }
+      openEventStream(nextId);
+    },
+    [openEventStream],
+  );
+  adoptSessionIdRef.current = adoptSessionId;
+
+  // The session expired (or is unknown): start a fresh one in
+  // place (M3b). State resets — the notice says so — but the user
+  // is not left on a dead page needing a manual reload.
+  const restartSession = useCallback(() => {
+    if (restartingRef.current || unmountedRef.current) {
+      return;
+    }
+    restartingRef.current = true;
+    const oldSocket = socketRef.current;
+    socketRef.current = null;
+    oldSocket?.close();
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+    attemptsRef.current = 0;
+    busyQueueRef.current = [];
+    setBusyIds(new Set());
+    void (async () => {
+      try {
+        const created = await createSession(window.location.pathname);
+        if (unmountedRef.current) {
+          return;
+        }
+        sessionIdRef.current = created.session_id;
+        setSessionId(created.session_id);
+        try {
+          window.sessionStorage.setItem(
+            SESSION_STORAGE_KEY,
+            created.session_id,
+          );
+          window.sessionStorage.setItem(
+            SESSION_PATH_STORAGE_KEY,
+            window.location.pathname,
+          );
+        } catch {
+          // Storage unavailable: the session still works in memory.
+        }
+        commitTree(created.tree);
+        pushEffects(created.effects);
+        setError(
+          "Your session expired, so a fresh session was started. " +
+            "Any unsaved state from the old session is gone.",
+        );
+        connect();
+        openEventStream(created.session_id);
+      } catch (restartError) {
+        if (!unmountedRef.current) {
+          setError(
+            restartError instanceof Error
+              ? restartError.message
+              : "Could not reach the Zolvane server.",
+          );
+        }
+      } finally {
+        restartingRef.current = false;
+      }
+    })();
+  }, [commitTree, connect, openEventStream, pushEffects]);
+  restartSessionRef.current = restartSession;
+
   useEffect(() => {
     unmountedRef.current = false;
     let cancelled = false;
@@ -499,10 +646,16 @@ export default function App() {
           return;
         }
         if (stored && restored) {
-          sessionIdRef.current = stored;
-          setSessionId(stored);
-          commitTree(restored);
-          applyAppTheme(restored.theme);
+          // The stored id may be a grace alias: adopt the current
+          // id the tree response names (M3b).
+          const activeId = restored.sessionId ?? stored;
+          sessionIdRef.current = activeId;
+          setSessionId(activeId);
+          if (activeId !== stored) {
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, activeId);
+          }
+          commitTree(restored.tree);
+          applyAppTheme(restored.tree.theme);
         } else {
           const created = await createSession(window.location.pathname);
           if (cancelled) {
@@ -583,6 +736,7 @@ export default function App() {
           busyIds={busyIds}
           sessionId={sessionId}
           onUploadError={setError}
+          onSessionId={adoptSessionId}
         />
       ) : (
         <p className="zv-status">Connecting to Zolvane app…</p>

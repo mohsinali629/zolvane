@@ -54,7 +54,15 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
 
-from zolvane.session import EventHandler, Session, UploadedFile
+from zolvane.session import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_MAX_LIFETIME_SECONDS,
+    DEFAULT_ROTATION_INTERVAL_SECONDS,
+    EventHandler,
+    Session,
+    UploadedFile,
+    _validate_seconds,
+)
 from zolvane.validators import Validator
 
 # A page builder receives a fresh Page for each render.
@@ -1526,6 +1534,9 @@ class App:
         max_concurrent_streams: int = 4,
         auth: AuthHook | None = None,
         max_sessions_per_principal: int | None = None,
+        session_idle_timeout: float | None = DEFAULT_IDLE_TIMEOUT_SECONDS,
+        session_max_lifetime: float | None = DEFAULT_MAX_LIFETIME_SECONDS,
+        session_rotation_interval: float | None = DEFAULT_ROTATION_INTERVAL_SECONDS,
     ) -> None:
         """``theme`` is the app's initial colour theme: ``"system"``
         (default — follow the visitor's ``prefers-color-scheme``),
@@ -1580,6 +1591,36 @@ class App:
         authenticated principal (creation beyond it → HTTP 503);
         ``None`` (default) means no per-principal cap. It requires
         ``auth`` — without a hook there are no principals to count.
+
+        Session lifetime (M3b, ADR 0014) — secure by default, each
+        bound individually disable-able with ``None``:
+
+        * ``session_idle_timeout`` — seconds without activity
+          before a session expires (default 1800 = 30 minutes, the
+          pre-M3b internal TTL). Activity is a validated WebSocket
+          event, a tree fetch, a successful upload, or stream
+          progress; SSE keep-alives and open-but-idle tabs do not
+          count, so an idle tab still expires.
+        * ``session_max_lifetime`` — absolute cap in seconds from
+          creation, however active the session is (default 86400 =
+          24 hours). This bounds a leaked session id even if the
+          holder keeps it active; the cost is that a genuinely
+          long-lived session (a wall dashboard) is reset to a fresh
+          session at the cap. ``None`` removes the cap.
+        * ``session_rotation_interval`` — rotate the session id
+          once it is this many seconds old (default 3600 = 1 hour),
+          on the next activity whose response can carry the new id
+          (the bundled frontend adopts it transparently; state and
+          principal binding are preserved). The old id remains
+          valid for a 60-second grace window for in-flight requests
+          and other tabs, then is gone. ``None`` disables rotation.
+
+        An expired session is gone — state, uploads and stream
+        buffers are freed, its connections are terminated, and
+        scoped requests answer exactly as for an unknown session
+        (the frontend then starts a fresh session). Invalid values
+        (non-numbers, bools, non-positive, non-finite) raise
+        ``ValueError`` at construction.
         """
         if theme not in _THEMES:
             raise ValueError(f"theme must be one of {_THEMES}: {theme!r}")
@@ -1607,6 +1648,11 @@ class App:
             self.max_sessions_per_principal = _positive_limit(
                 "max_sessions_per_principal", max_sessions_per_principal
             )
+        self.session_idle_timeout = _validate_seconds("session_idle_timeout", session_idle_timeout)
+        self.session_max_lifetime = _validate_seconds("session_max_lifetime", session_max_lifetime)
+        self.session_rotation_interval = _validate_seconds(
+            "session_rotation_interval", session_rotation_interval
+        )
         self._pages: dict[str, PageBuilder] = {}
 
     def page(self, path: str) -> Callable[[PageBuilder], PageBuilder]:

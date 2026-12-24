@@ -1,6 +1,7 @@
 # Zolvane Threat Model
 
-_Last updated: 2026-12-25 (M3a auth hook, ADR 0013). Companion to ADR 0009 and the
+_Last updated: 2026-12-25 (M3b session expiry/rotation, ADR 0014;
+M3a auth hook, ADR 0013). Companion to ADR 0009 and the
 "Security posture" section of docs/ARCHITECTURE.md. This document is
 deliberately plain about what Zolvane does **not** protect against —
 a threat model that claims everything is handled helps no one._
@@ -85,10 +86,16 @@ issues none.
 
 Consequences, stated plainly:
 
-- A leaked session id is a leaked session, until it idle-expires
-  (30 minutes by default) — with `auth` configured, only for
-  someone who also holds that principal's credentials. Treat ids
-  like credentials either way.
+- A leaked session id is a leaked session — with `auth`
+  configured, only for someone who also holds that principal's
+  credentials. Its useful life is bounded (M3b, ADR 0014): ids
+  rotate hourly on activity (old id dead after a 60-second grace
+  window), sessions idle-expire after 30 minutes without
+  activity, and die absolutely 24 hours after creation however
+  active they are. All three bounds are `App` options
+  (`session_rotation_interval`, `session_idle_timeout`,
+  `session_max_lifetime`; `None` disables each). Treat ids like
+  credentials either way.
 - Ids travel in API/WebSocket/SSE **URLs**. The framework redacts
   them from the logs it controls (M1b): uvicorn access/error logs
   show `/api/sessions/<redacted>/...` and `/ws/<redacted>`, and app
@@ -112,7 +119,7 @@ Consequences, stated plainly:
 | Cross-site WebSocket hijacking (malicious page + visitor's browser) | Origin/Host match enforced on the WS handshake (Phase 6) and, since Phase 9, on the state-creating HTTP endpoints too (`POST /api/sessions`, uploads — a mismatched `Origin` gets 403; a missing one, i.e. a non-browser client, stays allowed); CSP `frame-ancestors 'self'` limits framing | Non-browser clients are out of scope for this attack by construction. |
 | XSS through rendered content | React escapes all text/props it renders; the CSP (`script-src 'self'`, no inline scripts) is defence-in-depth; assets are self-hosted, never CDN | App authors can still build unsafe UI by rendering attacker text as *their own* content choices — escaping is React's, and it holds, but authors must not bypass the renderer. |
 | Resource exhaustion by unauthenticated clients | Session-creation cap (503) **plus a per-client session cap** (Phase 9: `max_sessions_per_client`, default 100, also 503 — one client can no longer fill the global cap); with `auth`, creation requires accepted credentials and an optional per-principal cap (`max_sessions_per_principal`, M3a) bounds one account; per-element upload size + per-session upload quota (413); stream buffer cap + per-session stream concurrency cap; toast queue cap (Phase 6/4/3); **bounded event queues** (Phase 9: SSE subscriber and stream queues capped at 1000 items — a non-consuming subscriber is dropped, never blocking publishers); **WebSocket message cap** (Phase 9: 1 MiB, error reply + 1009 close) | No request *rate* limiting: a client can churn create/expire cycles or fire cheap events rapidly. Deployer rate limiting is required for hostile environments (below). The per-client identity is the direct peer address — behind a reverse proxy without `--proxy-headers`, all clients share the proxy's identity and the per-client cap applies to that aggregate. |
-| Memory growth via long-lived idle sessions | 30-minute idle expiry; SSE keep-alives no longer count as activity (Phase 6) | A client sending one real event every <30 min can keep a session alive indefinitely — bounded by the session cap. |
+| Memory growth via long-lived idle sessions | 30-minute idle expiry (configurable, M3b); SSE keep-alives do not count as activity (Phase 6); absolute lifetime cap (24 h default, M3b) however active; expired state/uploads/streams freed and stream tasks cancelled on reaping | A client sending one real event every <30 min keeps a session until the absolute cap — bounded by the session cap and the cap itself. Reaping is lazy (lookup/creation/cap counts, connection watchers), so a dead session with no channel/requests frees its memory at the next reap, not at the deadline instant. |
 | Malformed/hostile protocol messages | Field-by-field validation; unknown elements/events rejected; invalid change values rejected without touching stored state; handler exceptions answered with a generic error, traceback logged server-side only | Builder/handler bugs can still make a session unusable (its own session only). |
 | Invoking handlers for elements the client cannot see | Elements inside a closed modal or an inactive tab are sink-built — their handlers are registered (so positional ids stay stable) but the elements are not rendered. Dispatch rejects any element id that is not present in the session's current rendered tree (Phase 8), so a crafted client cannot invoke a hidden handler even if it guesses the (positional, predictable) id | The session's *own* rendered handlers remain invocable by whoever holds the session id — that is the bearer model above, not a separate gap. |
 | Concurrent mutation of one session (two connections, or a dispatch racing a stream completion) | Each session owns an `asyncio.Lock` (Phase 9): event dispatch and a stream's completion render are serialised per session, so handler bodies for one session never run concurrently against its registries. The lock is not held while a generator runs | Two connections sharing one session id still share the session itself (the bearer model) — serialisation prevents corruption/interleaving, not shared control. |
