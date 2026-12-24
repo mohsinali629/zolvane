@@ -17,12 +17,17 @@ Development-only, deterministic, no network. Two fixture families:
 
 2. **Stream payload cost** for a deterministic 1,000-chunk stream of
    4-byte ASCII chunks. Frames are built byte-for-byte the way the
-   server builds them today (``event: stream`` + ``data:`` +
+   server builds them (``event: stream`` + ``data:`` +
    ``json.dumps({"key", "chunk", "text"})`` — see
    ``src/zolvane/server.py`` publish path), so the byte total is the
    actual wire format, simulated offline rather than captured live.
-   The delta comparison is a *model* (same framing, ``seq`` instead
-   of accumulated ``text``), plus the master plan's compact-JSON
+   Three regimes are reported: pre-M2b one-frame-per-chunk (the
+   2,068,000 B baseline), M2b step 1 batching (50 ms window /
+   1,024 pending chars — a rapid producer flushes on the size bound;
+   a producer slower than the window still publishes per chunk, so
+   batching alone does not help slow streams), and the delta
+   *model* for M2b step 2 (same framing, ``seq`` instead of
+   accumulated ``text``), plus the master plan's compact-JSON
    arithmetic reproduced for reference. Models are labelled models.
 
 Usage (from the repository root)::
@@ -147,17 +152,50 @@ def measure_patch(old: Node, new: Node, repeats: int = 50) -> dict[str, Any]:
     }
 
 
+# M2b step 1 batching bounds, mirrored from src/zolvane/server.py
+# (_STREAM_BATCH_WINDOW_SECONDS / _STREAM_BATCH_MAX_CHARS). The
+# fixture simulates the batching rules inline rather than importing
+# the server (which would pull in Starlette), so keep these in sync.
+BATCH_WINDOW_SECONDS = 0.05
+BATCH_MAX_CHARS = 1024
+
+
+def _frame_bytes(key: str, chunk: str, text: str) -> int:
+    data = json.dumps({"key": key, "chunk": chunk, "text": text})
+    return len(f"event: stream\ndata: {data}\n\n".encode())
+
+
 def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> dict[str, int]:
-    """Actual current-format frame bytes vs delta-model frame bytes."""
+    """Frame bytes: pre-M2b per-chunk, M2b batched, delta model.
+
+    The batched figure simulates a rapid producer (all chunks arrive
+    inside one window), so flushes happen on the 1,024-char bound
+    and at the terminal item. A producer slower than the 50 ms
+    window flushes per chunk — identical bytes to pre-M2b — which
+    is reported as ``batched_slow_frames`` rather than hidden.
+    """
     current = 0
     delta_model = 0
     accumulated = ""
     for seq in range(1, chunks + 1):
         accumulated += chunk
-        current_data = json.dumps({"key": key, "chunk": chunk, "text": accumulated})
-        current += len(f"event: stream\ndata: {current_data}\n\n".encode())
+        current += _frame_bytes(key, chunk, accumulated)
         delta_data = json.dumps({"key": key, "chunk": chunk, "seq": seq})
         delta_model += len(f"event: stream\ndata: {delta_data}\n\n".encode())
+    batched = 0
+    batched_frame_count = 0
+    pending = ""
+    accumulated = ""
+    for _ in range(chunks):
+        accumulated += chunk
+        pending += chunk
+        if len(pending) >= BATCH_MAX_CHARS:
+            batched += _frame_bytes(key, pending, accumulated)
+            batched_frame_count += 1
+            pending = ""
+    if pending:  # terminal flush
+        batched += _frame_bytes(key, pending, accumulated)
+        batched_frame_count += 1
     refresh = len(f"event: refresh\ndata: {json.dumps({})}\n\n".encode())
     # Master-plan arithmetic: compact JSON payloads only, no SSE framing.
     plan_current = sum(
@@ -174,6 +212,9 @@ def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> 
     )
     return {
         "current_frames": current,
+        "batched_frames": batched,
+        "batched_frame_count": batched_frame_count,
+        "batched_slow_frames": current,
         "delta_model_frames": delta_model,
         "refresh_frame": refresh,
         "plan_current_payload": plan_current,
@@ -213,10 +254,15 @@ def main() -> int:
     costs = stream_costs()
     print(
         f"\n1,000-chunk stream (4-byte chunks, 4,000 B final text):\n"
-        f"  current format, actual SSE frames: {costs['current_frames']:,} B "
+        f"  pre-M2b, one frame per chunk:      {costs['current_frames']:,} B "
         f"(+ {costs['refresh_frame']} B refresh frame)\n"
+        f"  M2b batched, rapid producer:       {costs['batched_frames']:,} B "
+        f"in {costs['batched_frame_count']} frames "
+        f"({costs['batched_frames'] / costs['current_frames'] * 100:.2f}% of pre-M2b)\n"
+        f"  M2b batched, slower than window:   {costs['batched_slow_frames']:,} B "
+        f"(per-chunk flush; batching does not help slow streams)\n"
         f"  delta model, same framing:         {costs['delta_model_frames']:,} B "
-        f"({costs['delta_model_frames'] / costs['current_frames'] * 100:.1f}% of current)\n"
+        f"({costs['delta_model_frames'] / costs['current_frames'] * 100:.1f}% of pre-M2b)\n"
         f"  master-plan payload arithmetic:    {costs['plan_current_payload']:,} B vs "
         f"{costs['plan_delta_payload']:,} B (compact JSON, no framing)"
     )

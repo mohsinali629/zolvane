@@ -63,13 +63,17 @@ Phase 4 additions:
 * **Streaming.** ``GET /api/sessions/{session_id}/events`` is an SSE
   channel (``text/event-stream``): ``stream`` events carry
   ``{"key", "chunk", "text"}`` for generator handlers running with
-  ``stream_into=``, and a ``refresh`` event tells the client to
-  re-fetch the tree when a stream finishes. If a generator *raises*,
+  ``stream_into=`` (chunks coalesced server-side, M2b: one frame per
+  50 ms window or 1,024 pending characters, terminal events flush
+  immediately; ``chunk`` is the delta since the previous frame and
+  ``text`` the full accumulated buffer), and a ``refresh`` event
+  tells the client to re-fetch the tree when a stream finishes. If
+  a generator *raises*,
   an ``error`` event (``{"key", "message"}``, generic message, no
   traceback) is published before the ``refresh`` so the failure is
   visible rather than the partial buffer looking final. Handlers may
   be sync, coroutine functions (awaited), or sync generator functions
-  (run in a worker thread, chunks published as they are yielded).
+  (run in a worker thread, chunks published in coalesced batches).
   Async generator handlers are rejected with a clear dispatch error.
 
 There is no ``eval``/``exec`` of client data anywhere: incoming messages
@@ -214,6 +218,190 @@ _MULTIPART_OVERHEAD_BYTES = 64 * 1024
 _MAX_QUEUED_SSE_EVENTS = 1000
 _MAX_PENDING_STREAM_ITEMS = 1000
 _MAX_WEBSOCKET_MESSAGE_BYTES = 1_048_576
+
+# M2b stream batching (step 1 of 2; sequenced delta frames are a
+# separate later change). A generator that yields rapidly used to
+# publish one SSE ``stream`` frame per chunk, and every frame carries
+# the full accumulated ``text`` — so 1,000 4-byte chunks cost
+# 2,068,000 B on the wire (M0-lite fixture,
+# ``benchmarks/cost_fixtures.py``). Chunks are now coalesced
+# server-side and published as one frame when either bound is hit:
+#
+# * ``_STREAM_BATCH_WINDOW_SECONDS`` — at most ~20 stream frames per
+#   second per stream. 50 ms is far below the interval at which a
+#   reader can perceive text arriving (and below typical token
+#   intervals), so the added latency for a slow stream — at most one
+#   window — is negligible, while a fast producer's frames collapse
+#   by orders of magnitude. The window is fixed from the first
+#   pending chunk, never extended by later chunks, so a continuous
+#   fast stream still flushes every window.
+# * ``_STREAM_BATCH_MAX_CHARS`` — pending characters per frame. A
+#   burst of large chunks flushes as soon as this many characters are
+#   pending instead of waiting out the window, bounding the ``chunk``
+#   field of one frame (the accumulated ``text`` field still grows
+#   with the buffer until delta frames land in M2b step 2).
+#
+# Terminal items (done, generator error, buffer cap, cancellation)
+# always flush pending text first, immediately — batching never
+# delays or reorders them. These are internal tuning constants, not
+# public API: no ``App`` option exposes them.
+_STREAM_BATCH_WINDOW_SECONDS = 0.05
+_STREAM_BATCH_MAX_CHARS = 1024
+
+
+class _StreamBatcher:
+    """Accumulates stream chunks until a flush bound is hit (M2b).
+
+    Pure accumulation/timing logic with the clock injected by the
+    caller (``now`` is a monotonic timestamp), so the batching rules
+    are unit-testable with a fake clock. The caller owns publishing:
+    :meth:`add` reports when the size bound is hit, :meth:`timeout`
+    says how long the caller may wait for the next chunk before the
+    window expires, and :meth:`take` drains the pending text.
+    """
+
+    def __init__(self, window_seconds: float, max_chars: int) -> None:
+        self._window_seconds = window_seconds
+        self._max_chars = max_chars
+        self._parts: list[str] = []
+        self._chars = 0
+        self._deadline: float | None = None
+
+    @property
+    def pending(self) -> bool:
+        return bool(self._parts)
+
+    def add(self, chunk: str, now: float) -> bool:
+        """Buffer ``chunk``; return True when it must flush now.
+
+        The window starts at the first pending chunk and is not
+        extended by later ones. Empty chunks still count as pending
+        (a stream of empty yields publishes one coalesced frame, as
+        it previously published one frame per yield).
+        """
+        if not self._parts:
+            self._deadline = now + self._window_seconds
+        self._parts.append(chunk)
+        self._chars += len(chunk)
+        return self._chars >= self._max_chars
+
+    def timeout(self, now: float) -> float | None:
+        """Seconds until the window expires, or None if not pending."""
+        if self._deadline is None:
+            return None
+        return max(0.0, self._deadline - now)
+
+    def take(self) -> str | None:
+        """Drain the pending chunks as one string (None if empty)."""
+        if not self._parts:
+            return None
+        text = "".join(self._parts)
+        self._parts = []
+        self._chars = 0
+        self._deadline = None
+        return text
+
+
+# The publish callback ``create_app`` builds for SSE subscribers:
+# (session, event name, data) -> None. It never blocks.
+_Publish = Callable[[Session, str, dict[str, Any]], None]
+
+
+async def _consume_stream_chunks(
+    *,
+    session: Session,
+    stream_key: str,
+    queue: asyncio.Queue[tuple[str, str | None]],
+    slots: threading.Semaphore,
+    publish: _Publish,
+    max_stream_chars: int,
+    window_seconds: float = _STREAM_BATCH_WINDOW_SECONDS,
+    max_batch_chars: int = _STREAM_BATCH_MAX_CHARS,
+) -> tuple[str | None, bool]:
+    """Drain one stream's producer queue, publishing batched frames.
+
+    Each chunk is appended to the session's stream buffer as soon as
+    it arrives — renders and reconnects always see the full text so
+    far — but the SSE ``stream`` frame is published only when the
+    batcher flushes (window, size bound, or a terminal item). A
+    frame's ``chunk`` is the coalesced delta since the previous
+    frame and its ``text`` is the accumulated buffer, exactly the
+    pre-batching wire format with fewer, larger frames.
+
+    Returns ``(failure, producer_finished)``: ``failure`` is the
+    user-visible error message when the stream ended abnormally
+    (generator error or buffer cap), else None; ``producer_finished``
+    is False only for the buffer-cap cut-short, where the producer
+    thread may still be running. Cancellation flushes pending text
+    before propagating, so a cancelled stream never swallows chunks
+    already appended to the buffer. (A subscriber dropped for not
+    reading can still miss the terminal ``error`` event — the
+    pre-existing Phase 9 behaviour; batching reduces frame count, so
+    it makes that drop less likely, not more.)
+    """
+    loop = asyncio.get_running_loop()
+    batcher = _StreamBatcher(window_seconds, max_batch_chars)
+
+    def flush() -> None:
+        chunk = batcher.take()
+        if chunk is not None:
+            publish(
+                session,
+                "stream",
+                {"key": stream_key, "chunk": chunk, "text": session.streams.get(stream_key, "")},
+            )
+
+    try:
+        while True:
+            timeout = batcher.timeout(loop.time())
+            if timeout is None:
+                kind, chunk = await queue.get()
+            else:
+                try:
+                    kind, chunk = await asyncio.wait_for(queue.get(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    # Window expired with text pending: publish it
+                    # and keep consuming. (asyncio.TimeoutError, not
+                    # the builtin — see the SSE keep-alive for why:
+                    # Python 3.10's wait_for raises the asyncio
+                    # class, unified with TimeoutError only in 3.11.)
+                    flush()
+                    continue
+            if kind == "error":
+                flush()
+                return (
+                    "The stream failed before it finished. The text shown so far is incomplete.",
+                    True,
+                )
+            if kind != "chunk" or chunk is None:
+                flush()
+                return None, True
+            # A chunk item leaves the queue: free its backpressure
+            # slot so the producer may hand over one more (Phase 9).
+            slots.release()
+            previous = session.streams.get(stream_key, "")
+            buffer = previous + chunk
+            if len(buffer) > max_stream_chars:
+                buffer = buffer[:max_stream_chars]
+                session.streams[stream_key] = buffer
+                # Publish only the part of the chunk that survived
+                # truncation (coalesced with any pending chunks), so
+                # {key, chunk, text} stays consistent: chunk is
+                # always the delta that produced text.
+                batcher.add(buffer[len(previous) :], loop.time())
+                flush()
+                return (
+                    "The stream was stopped because it exceeded the maximum "
+                    f"length of {max_stream_chars} characters. "
+                    "The text shown so far is incomplete.",
+                    False,
+                )
+            session.streams[stream_key] = buffer
+            if batcher.add(chunk, loop.time()):
+                flush()
+    except asyncio.CancelledError:
+        flush()
+        raise
 
 
 class _BodyTooLargeError(Exception):
@@ -910,8 +1098,11 @@ def create_app(
         so a slow generator — including one that sleeps between chunks —
         never blocks the event loop; chunks cross back via
         ``call_soon_threadsafe`` into a queue this coroutine drains.
-        Each chunk is appended to the session's stream buffer and
-        published as a ``stream`` event; when the generator finishes,
+        Each chunk is appended to the session's stream buffer as it
+        arrives; ``stream`` events are published in coalesced batches
+        (M2b: one frame per 50 ms window or 1,024 pending characters,
+        whichever first — see :func:`_consume_stream_chunks`). When
+        the generator finishes,
         the page is re-rendered (so the session's tree holds the full
         text) and a ``refresh`` event tells clients to re-fetch it.
         If the generator *raises*, an ``error`` event (``{"key",
@@ -922,7 +1113,7 @@ def create_app(
         Phase 6 limits: the accumulated buffer for ``stream_key`` is
         capped at the app's ``max_stream_chars``. A chunk that would
         cross the cap is truncated to it, the truncated text is
-        published as a final ``stream`` event, the producer thread is
+        flushed as a final ``stream`` event, the producer thread is
         told to stop, and the stream ends with an ``error`` event
         (the buffer-cap message) before the ``refresh`` — the same
         visible-failure channel as a generator exception. A Python
@@ -1006,42 +1197,14 @@ def create_app(
         failure: str | None = None
         producer_finished = False
         try:
-            while True:
-                kind, chunk = await queue.get()
-                if kind == "error":
-                    failure = (
-                        "The stream failed before it finished. The text shown so far is incomplete."
-                    )
-                    producer_finished = True
-                    break
-                if kind != "chunk" or chunk is None:
-                    producer_finished = True
-                    break
-                # A chunk item leaves the queue: free its backpressure
-                # slot so the producer may hand over one more (Phase 9).
-                slots.release()
-                previous = session.streams.get(stream_key, "")
-                buffer = previous + chunk
-                if len(buffer) > zolvane_app.max_stream_chars:
-                    buffer = buffer[: zolvane_app.max_stream_chars]
-                    session.streams[stream_key] = buffer
-                    # Publish only the part of the chunk that survived
-                    # truncation, so {key, chunk, text} stays
-                    # consistent (chunk is always the delta that
-                    # produced text).
-                    publish(
-                        session,
-                        "stream",
-                        {"key": stream_key, "chunk": buffer[len(previous) :], "text": buffer},
-                    )
-                    failure = (
-                        "The stream was stopped because it exceeded the maximum "
-                        f"length of {zolvane_app.max_stream_chars} characters. "
-                        "The text shown so far is incomplete."
-                    )
-                    break
-                session.streams[stream_key] = buffer
-                publish(session, "stream", {"key": stream_key, "chunk": chunk, "text": buffer})
+            failure, producer_finished = await _consume_stream_chunks(
+                session=session,
+                stream_key=stream_key,
+                queue=queue,
+                slots=slots,
+                publish=publish,
+                max_stream_chars=zolvane_app.max_stream_chars,
+            )
         finally:
             stop.set()
             if producer_finished:

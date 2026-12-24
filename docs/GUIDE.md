@@ -416,8 +416,11 @@ def main(page: ui.Page) -> None:
 
 The generator runs in a worker thread (a sleeping generator never
 blocks the event loop); each chunk is appended to a **server-side
-buffer** for the stream key and published over SSE, so the full text
-is part of every render and survives reconnects. When the generator
+buffer** for the stream key and published over SSE in coalesced
+batches (one frame per 50 ms or 1,024 pending characters, whichever
+first; the final text always flushes immediately when the generator
+finishes or fails), so the full text is part of every render and
+survives reconnects. When the generator
 finishes, the page re-renders. If it raises, an error event is
 published and shown in the page's error banner — a partial buffer
 never silently looks like a finished stream. One exception: a

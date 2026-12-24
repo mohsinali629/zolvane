@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M2a client patch path-copying; reviewer CHANGES REQUIRED on unknown-op handling + bench reproducibility, fix pass built and verified locally, re-review pending; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M2b step 1 stream batching built and verified locally, independent review pending; M2a closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -937,7 +937,33 @@ test-suite and a coverage-pragma comment only).
   7 skipped** (no Python change); vitest **77 passed** (67 + 7
   M2a: reference identity, no-change identity, malformed-op
   atomicity, seeded equivalence vs the clone-based implementation;
-  + 3 unknown-op cases from the review fix). Re-review pending.
+  + 3 unknown-op cases from the review fix). Independent re-review
+  PASS; M2a closed.
+- **M2b step 1 — stream batching (2026-12-25):** SSE `stream`
+  frames are coalesced server-side (`_StreamBatcher` +
+  `_consume_stream_chunks` in `src/zolvane/server.py`): one frame
+  per 50 ms window (fixed from the first pending chunk, ~20
+  frames/s/stream cap) or 1,024 pending characters, whichever
+  first. Terminal items (done, generator error, buffer cap,
+  cancellation) flush pending text immediately; ordering, final
+  text, error/cancel semantics and the `{key, chunk, text}` wire
+  format are unchanged (`chunk` is now the coalesced delta since
+  the previous frame), the session buffer still appends per chunk
+  so renders/reconnects see full text, and no public API or
+  frontend change was needed. Internal tuning constants only.
+  Measured with `benchmarks/cost_fixtures.py` (1,000 × 4 B chunks,
+  simulated offline in the exact wire format): rapid producer
+  2,068,000 B in 1,000 frames → **14,392 B in 4 frames** (0.70%);
+  a producer slower than the window still flushes per chunk
+  (2,068,000 B — batching does not help slow streams; that is
+  step 2, sequenced deltas, not done here). A dropped SSE
+  subscriber can still miss a terminal `error` (pre-existing
+  Phase 9 behaviour; fewer frames make the drop less likely).
+  Suite: pytest **325 passed, 7 skipped** (311 + 14 new batching
+  tests: fake-clock batcher rules, consumer threshold/error/cap/
+  window/cancel, integration coalescing + failing-stream order;
+  three pre-existing tests updated where they encoded
+  one-frame-per-chunk). Independent review pending.
 
 ## Test status
 

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Stream chunks are batched server-side (M2b step 1):** SSE
+  `stream` frames are coalesced — one frame per 50 ms window or
+  1,024 pending characters, whichever first — instead of one frame
+  per yielded chunk. Terminal events (done, generator error,
+  buffer cap, cancellation) flush pending text immediately, and
+  ordering, final text and the `{key, chunk, text}` wire format
+  are unchanged (`chunk` is the coalesced delta since the previous
+  frame; `text` is still the full accumulated buffer). Measured
+  (`benchmarks/cost_fixtures.py`, 1,000 × 4 B chunks): a rapid
+  producer drops from 2,068,000 B in 1,000 frames to 14,392 B in
+  4 frames; a producer slower than the window still flushes per
+  chunk, so slow streams are unchanged until sequenced delta
+  frames (M2b step 2). No public API or frontend change.
 - **Client patch application is path-copying (M2a):** applying a
   protocol-2 patch (and stream-text updates) no longer deep-clones
   the whole UI tree via JSON. Only ancestors of changed nodes are

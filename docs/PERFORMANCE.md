@@ -106,3 +106,29 @@ The remaining cost is the per-op depth-first search for the target
 id, still linear in tree size; the copy itself is now proportional
 to the changed paths. Reproduce: `node benchmarks/patch_apply_bench.ts`
 (prints before and after for both tree sizes).
+
+## Stream frame cost (M2b step 1, 2026-12-25)
+
+Every SSE `stream` frame carries `{key, chunk, text}` with `text`
+the full accumulated buffer, so one frame per yielded chunk makes
+wire cost quadratic in stream length: the M0-lite fixture measured
+**2,068,000 B** of frames for 1,000 4-byte chunks (4,000 B final
+text). M2b step 1 coalesces chunks server-side — one frame per
+50 ms window (fixed from the first pending chunk, ~20 frames/s per
+stream) or 1,024 pending characters, whichever first; terminal
+events flush immediately. Same fixture, simulated offline in the
+exact wire format (`benchmarks/cost_fixtures.py`, deterministic):
+
+| Producer | Frames | Wire bytes |
+| --- | --- | --- |
+| Pre-M2b, one frame per chunk | 1,000 | 2,068,000 B |
+| M2b batched, rapid producer | 4 | 14,392 B (0.70%) |
+| M2b batched, slower than the window | 1,000 | 2,068,000 B |
+
+The slow-producer row is the honest limit of batching: chunks
+spaced beyond 50 ms flush individually, and each frame still
+carries the accumulated `text`. Removing that cost needs sequenced
+delta frames (M2b step 2, not yet done); the fixture's delta model
+for the same stream is 65,893 B at one frame per chunk. Added
+latency for a slow stream is at most one 50 ms window. Reproduce:
+`python benchmarks/cost_fixtures.py`.

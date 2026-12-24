@@ -1069,10 +1069,11 @@ class Page:
         ``key`` (initialised to ``text`` the first time the key is
         seen). A generator button handler registered with
         ``stream_into=key`` appends chunks to the buffer; subscribers
-        of the session's SSE channel see each chunk live, and because
-        the buffer is server-side session state, the full text is part
-        of every tree render — it survives reconnects. Returns the
-        current buffer.
+        of the session's SSE channel see the text live in coalesced
+        batches (one frame per 50 ms or 1,024 pending characters),
+        and because the buffer is server-side session state, the full
+        text is part of every tree render — it survives reconnects.
+        Returns the current buffer.
         """
         if not isinstance(key, str) or not key:
             raise ValueError("stream_output key must be a non-empty string")

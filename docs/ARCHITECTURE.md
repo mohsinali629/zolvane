@@ -197,9 +197,12 @@ in sync with Python-side component state over a persistent connection.
   `stream_into="key"`: dispatch starts it in a background task — the
   sync generator runs in a worker thread (`asyncio.to_thread`) so it
   never blocks the event loop — and each yielded string is appended
-  to the session's stream buffer and published as
-  `event: stream` with data `{"key", "chunk", "text"}` (`text` is the
-  full accumulated buffer). The frontend applies stream events to the
+  to the session's stream buffer as it arrives. Publishing is
+  coalesced (M2b step 1): `event: stream` frames with data
+  `{"key", "chunk", "text"}` (`chunk` the delta since the previous
+  frame, `text` the full accumulated buffer) go out at most once
+  per 50 ms window or 1,024 pending characters, with terminal
+  events flushing immediately. The frontend applies stream events to the
   matching `stream_output` node locally. When the generator finishes,
   the server re-renders and publishes `event: refresh`; the frontend
   re-fetches the tree over HTTP (the simplest correct completion —
