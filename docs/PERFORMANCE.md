@@ -78,3 +78,25 @@ timing assertions flaky and meaningless).
   gallery-sized pages is on the order of 25 MB — the cap, not
   memory, is what binds first for typical pages. Uploads and stream
   buffers are extra and separately capped (ADR 0009).
+
+## Client patch-apply cost (M2a, 2026-12-25)
+
+Applying a protocol-2 patch in the browser used to deep-clone the
+whole UI tree (`JSON.parse(JSON.stringify(...))`) before applying
+ops, so even a 140-byte patch paid a full-tree clone and every node
+lost reference identity. M2a made application path-copying: only
+ancestors of changed nodes are copied. Measured with
+`benchmarks/patch_apply_bench.ts` (Node v24.22.1, same sandbox,
+median of 50 runs; trees mirror `benchmarks/cost_fixtures.py`).
+Node timings, not browser paint:
+
+| Tree | Patch | Before (clone) | After (path-copy) |
+| --- | --- | --- | --- |
+| 322 nodes | single `update_props` | 0.22 ms | ~0.01 ms |
+| 322 nodes | mixed batch, 21 ops | 0.23 ms | 0.034 ms |
+| 3,000 nodes | single `update_props` | 2.12 ms | ~0.015 ms |
+| 3,000 nodes | mixed batch, 21 ops | 2.23 ms | ~0.105 ms |
+
+The remaining cost is the per-op depth-first search for the target
+id, still linear in tree size; the copy itself is now proportional
+to the changed paths. Reproduce: `node benchmarks/patch_apply_bench.ts`.

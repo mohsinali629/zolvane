@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Client patch application is path-copying (M2a):** applying a
+  protocol-2 patch (and stream-text updates) no longer deep-clones
+  the whole UI tree via JSON. Only ancestors of changed nodes are
+  copied; untouched subtrees keep reference identity, and a patch
+  that changes nothing returns the current tree unchanged. Wire
+  format and op semantics are identical. Measured (Node, median of
+  50, `benchmarks/patch_apply_bench.ts`): single-prop patch on a
+  3,000-node tree 2.12 ms → ~0.015 ms; on 322 nodes 0.22 ms →
+  ~0.01 ms.
+
 ## [0.1.0b3] - 2026-12-25
 
 M0-lite/M1 release: Project Inbox reference example and baseline

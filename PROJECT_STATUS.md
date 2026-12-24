@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b3 published to TestPyPI and install-verified after M1 sequence closed with independent PASS verdicts; b2 never published, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M2a client patch path-copying built and verified locally, independent review pending; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -913,6 +913,24 @@ test-suite and a coverage-pragma comment only).
   ruff/format/mypy/tsc/eslint clean; frontend build OK. The race
   proof remains budy's Chromium retest — jsdom interleaving test
   only here.
+- **M2a — client patch path-copying (2026-12-25):** `applyPatch`
+  and `applyStreamText` in `frontend/src/patch.ts` no longer
+  deep-clone the whole tree via JSON on every protocol-2 patch /
+  stream event. Application is path-copying: only ancestors of
+  changed nodes are copied, untouched subtrees keep reference
+  identity, and a patch that changes nothing returns the input
+  tree itself. Op semantics, ordering and unknown-id behaviour
+  unchanged (there is no client resync-on-bad-patch path; unknown
+  ops were and are ignored, input never mutated). Measured with
+  `benchmarks/patch_apply_bench.ts` (Node v24.22.1, Linux x86_64
+  sandbox, 4 CPUs, median of 50): single `update_props` 322 nodes
+  0.22 → ~0.01 ms, 3,000 nodes 2.12 → ~0.015 ms; mixed 21-op batch
+  322 nodes 0.23 → 0.034 ms, 3,000 nodes 2.23 → ~0.105 ms. The
+  remaining cost is the per-op depth-first id search, still linear
+  in tree size. Suite: pytest **311 passed, 7 skipped** (no Python
+  change); vitest **74 passed** (67 + 7: reference identity,
+  no-change identity, malformed-op atomicity, seeded equivalence
+  vs the clone-based implementation). Independent review pending.
 
 ## Test status
 

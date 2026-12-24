@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { applyPatch, applyStreamText, findNodeById } from "./patch";
-import type { PatchOp, UITree } from "./types";
+import type { PatchOp, UINode, UITree } from "./types";
 
 const baseTree: UITree = {
   type: "page",
@@ -144,5 +144,248 @@ describe("applyStreamText", () => {
     expect(findNodeById(next, "el-0")?.props.text).toBe("streamed text");
     expect(findNodeById(next, "el-1")?.props.text).toBe("keep");
     expect(findNodeById(tree, "el-0")?.props.text).toBe("");
+  });
+});
+
+describe("path-copying structural sharing (M2a)", () => {
+  it("keeps untouched subtrees reference-identical on update_props", () => {
+    const next = applyPatch(baseTree, [
+      { op: "update_props", id: "el-3", props: { text: "changed" } },
+    ]);
+    expect(next).not.toBe(baseTree);
+    // Siblings of the changed path are the very same objects.
+    expect(next.children[0]).toBe(baseTree.children[0]);
+    expect(next.children[1]).toBe(baseTree.children[1]);
+    const card = next.children[2] as UINode;
+    const oldCard = baseTree.children[2] as UINode;
+    expect(card).not.toBe(oldCard);
+    expect(card.children?.[0]).not.toBe(oldCard.children?.[0]);
+    expect(card.children?.[1]).toBe(oldCard.children?.[1]);
+  });
+
+  it("keeps untouched subtrees identical on insert/remove/replace", () => {
+    const inserted = applyPatch(baseTree, [
+      {
+        op: "insert",
+        parent_id: "el-2",
+        index: 0,
+        node: { type: "text", id: "el-5", props: { text: "new" } },
+      },
+    ]);
+    expect(inserted.children[0]).toBe(baseTree.children[0]);
+    expect(inserted.children[2]?.children?.[1]).toBe(
+      baseTree.children[2]?.children?.[0],
+    );
+
+    const removed = applyPatch(baseTree, [{ op: "remove", id: "el-1" }]);
+    expect(removed.children[0]).toBe(baseTree.children[0]);
+    expect(removed.children[1]).toBe(baseTree.children[2]);
+
+    const replaced = applyPatch(baseTree, [
+      {
+        op: "replace",
+        id: "el-1",
+        node: { type: "heading", id: "el-1", props: { text: "H" } },
+      },
+    ]);
+    expect(replaced.children[0]).toBe(baseTree.children[0]);
+    expect(replaced.children[2]).toBe(baseTree.children[2]);
+  });
+
+  it("returns the input tree itself when nothing changes", () => {
+    expect(applyPatch(baseTree, [])).toBe(baseTree);
+    expect(
+      applyPatch(baseTree, [
+        { op: "update_props", id: "el-999", props: { text: "ghost" } },
+        { op: "remove", id: "el-999" },
+        {
+          op: "insert",
+          parent_id: "el-999",
+          index: 0,
+          node: { type: "text", id: "el-5", props: {} },
+        },
+      ]),
+    ).toBe(baseTree);
+    expect(applyStreamText(baseTree, "no-such-key", "x")).toBe(baseTree);
+  });
+
+  it("insert into a childless parent is a no-op, as before", () => {
+    const next = applyPatch(baseTree, [
+      {
+        op: "insert",
+        parent_id: "el-0",
+        index: 0,
+        node: { type: "text", id: "el-5", props: {} },
+      },
+    ]);
+    expect(next).toBe(baseTree);
+  });
+
+  it("a malformed op throws and leaves the input tree untouched", () => {
+    const snapshot = JSON.parse(JSON.stringify(baseTree)) as UITree;
+    const malformed = [
+      { op: "update_props", id: "el-1", props: { text: "ok" } },
+      // props missing: spreading undefined is fine, so use a null op
+      // entry, which throws when its kind is read.
+      null,
+    ] as unknown as PatchOp[];
+    expect(() => applyPatch(baseTree, malformed)).toThrow();
+    expect(baseTree).toEqual(snapshot);
+    expect(baseTree.children[1]?.props.text).toBe("Count: 0");
+  });
+
+  it("applyStreamText copies only the path to the stream node", () => {
+    const tree: UITree = {
+      type: "page",
+      children: [
+        { type: "text", id: "el-0", props: { text: "keep" } },
+        {
+          type: "card",
+          id: "el-1",
+          props: {},
+          children: [
+            {
+              type: "stream_output",
+              id: "el-2",
+              props: { stream_key: "a", text: "" },
+            },
+          ],
+        },
+      ],
+    };
+    const next = applyStreamText(tree, "a", "hello");
+    expect(next.children[0]).toBe(tree.children[0]);
+    expect(next.children[1]).not.toBe(tree.children[1]);
+    expect(next.children[1]?.children?.[0]?.props.text).toBe("hello");
+    expect(tree.children[1]?.children?.[0]?.props.text).toBe("");
+  });
+});
+
+/**
+ * The pre-M2a clone-based implementation, kept here as the reference
+ * for equivalence checks on generated trees/patches.
+ */
+function applyPatchReference(tree: UITree, ops: PatchOp[]): UITree {
+  const next = JSON.parse(JSON.stringify(tree)) as UITree;
+  const find = (nodes: UINode[], id: string): UINode | null => {
+    for (const node of nodes) {
+      if (node.id === id) return node;
+      const found = node.children ? find(node.children, id) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  const slot = (
+    nodes: UINode[],
+    id: string,
+  ): { siblings: UINode[]; index: number } | null => {
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index] as UINode;
+      if (node.id === id) return { siblings: nodes, index };
+      const found = node.children ? slot(node.children, id) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const op of ops) {
+    if (op.op === "update_props") {
+      const node = find(next.children, op.id);
+      if (node) node.props = { ...node.props, ...op.props };
+    } else if (op.op === "replace") {
+      const found = slot(next.children, op.id);
+      if (found) found.siblings[found.index] = op.node;
+    } else if (op.op === "insert") {
+      const siblings =
+        op.parent_id === "root"
+          ? next.children
+          : find(next.children, op.parent_id)?.children;
+      if (siblings) siblings.splice(op.index, 0, op.node);
+    } else if (op.op === "remove") {
+      const found = slot(next.children, op.id);
+      if (found) found.siblings.splice(found.index, 1);
+    }
+  }
+  return next;
+}
+
+/** Deterministic PRNG (mulberry32) so generated cases are stable. */
+function rng(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("equivalence with the clone-based implementation", () => {
+  it("matches on seeded generated trees and op sequences", () => {
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const random = rng(seed);
+      let counter = 0;
+      const makeNode = (depth: number): UINode => {
+        const id = `el-${counter++}`;
+        const node: UINode = {
+          type: depth > 0 && random() < 0.4 ? "card" : "text",
+          id,
+          props: { text: `t-${id}` },
+        };
+        if (node.type === "card") {
+          node.children = Array.from(
+            { length: 1 + Math.floor(random() * 3) },
+            () => makeNode(depth - 1),
+          );
+        }
+        return node;
+      };
+      const tree: UITree = {
+        type: "page",
+        theme: "system",
+        children: Array.from({ length: 4 }, () => makeNode(3)),
+      };
+      const ids: string[] = [];
+      const collect = (nodes: UINode[]): void => {
+        for (const node of nodes) {
+          ids.push(node.id);
+          if (node.children) collect(node.children);
+        }
+      };
+      collect(tree.children);
+      const pick = (): string =>
+        ids[Math.floor(random() * ids.length)] as string;
+      const ops: PatchOp[] = Array.from({ length: 12 }, () => {
+        const kind = Math.floor(random() * 4);
+        if (kind === 0) {
+          return {
+            op: "update_props",
+            id: pick(),
+            props: { text: `u-${Math.floor(random() * 1000)}` },
+          };
+        }
+        if (kind === 1) {
+          return { op: "remove", id: pick() };
+        }
+        if (kind === 2) {
+          const id = `el-new-${counter++}`;
+          return {
+            op: "insert",
+            parent_id: random() < 0.5 ? "root" : pick(),
+            index: Math.floor(random() * 3),
+            node: { type: "text", id, props: { text: "inserted" } },
+          };
+        }
+        const id = pick();
+        return {
+          op: "replace",
+          id,
+          node: { type: "heading", id, props: { text: "replaced" } },
+        };
+      });
+      const snapshot = JSON.parse(JSON.stringify(tree)) as UITree;
+      expect(applyPatch(tree, ops)).toEqual(applyPatchReference(tree, ops));
+      expect(tree).toEqual(snapshot);
+    }
   });
 });
