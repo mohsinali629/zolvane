@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M1b log redaction; b2 still not published, PyPI pending)_
+_Last updated: 2026-12-25 (M1a accessible tabs + form focus; b2 still not published, PyPI pending)_
 
 ## Current phase
 
@@ -866,6 +866,24 @@ test-suite and a coverage-pragma comment only).
   fixed state (exit 1 on regression). Suite: **303 passed,
   7 skipped** (292 + 11 new: 9 unit, 1 integration, 1 real-CLI
   e2e).
+- **M1a — accessible tabs + form focus (2026-12-25):** ARIA tabs
+  pattern with manual activation (named tablist via new optional
+  `page.tab_group(label=...)`, additive; tab/panel ids +
+  `aria-controls`/`aria-labelledby`; hidden inactive panel shells;
+  roving tab stop; RTL-aware arrows/Home/End move focus without
+  dispatching; Enter/Space/click activate once via native click;
+  focus tracked separately from server selection and preserved
+  across delayed/failed replies; disappearing focused tab hands
+  focus to the selected tab). Validation errors linked via
+  `aria-describedby` + `aria-invalid` on every field kind; submit
+  reply moves focus to the first invalid field, or back to the
+  submit button on success (was: `<body>`). Decision record
+  `docs/DECISIONS/0011`. Suite: **305 passed, 7 skipped**;
+  vitest **64 passed** (49 + 15 new in `frontend/src/m1a.test.tsx`);
+  tsc/eslint/ruff/format/mypy clean; frontend build OK (JS
+  247.77 kB, gzip 76.92 kB). Keyboard behaviour proven in
+  vitest/jsdom only — no local browser; real-browser/screen-reader
+  verification is the independent reviewer's to confirm.
 
 ## Test status
 

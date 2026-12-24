@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Accessible tabs + form focus (M1a):** tab groups now follow the
+  ARIA tabs pattern with manual activation — named tablist (new
+  optional `page.tab_group(label=...)`, additive; default "Tabs"),
+  stable tab/panel DOM ids with `aria-controls`/`aria-labelledby`,
+  empty hidden panel shells for inactive tabs, one roving tab stop,
+  ArrowLeft/Right (RTL-aware) and Home/End move focus without
+  dispatching, Enter/Space/click activate exactly once, and focus
+  survives delayed or failed selection replies (keyboard focus is
+  tracked separately from server selection). Validation errors are
+  now linked to their field via `aria-describedby` (with
+  `aria-invalid`) on every field kind, and when a form submit's
+  reply lands focus moves to the first invalid field, or back to
+  the submit button on success, instead of landing on `<body>`.
+  Decision record: `docs/DECISIONS/0011`. Server selection model
+  and wire format unchanged.
+
 - **Project Inbox example** (`examples/project_inbox.py`): record
   list/search/detail editor built on the public API only (47 logical
   UI lines, no CSS/JS), with behaviour tests. Eleventh example.

@@ -153,6 +153,8 @@ body {
 .zv-modal-close:focus-visible,
 .zv-toast-dismiss:focus-visible,
 .zv-tab-header:focus-visible,
+.zv-tab-panel:focus-visible,
+.zv-form:focus-visible,
 .zv-upload:focus-visible {
   outline: 2px solid var(--zv-color-focus-ring);
   outline-offset: 2px;
@@ -724,6 +726,10 @@ body {
   color: var(--zv-color-text);
   border-bottom-color: var(--zv-color-accent);
   font-weight: 600;
+}
+
+.zv-tab-panel[hidden] {
+  display: none;
 }
 
 .zv-tab-panel {

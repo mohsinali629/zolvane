@@ -1087,6 +1087,7 @@ class Page:
     def tab_group(
         self,
         *,
+        label: str | None = None,
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
@@ -1105,8 +1106,15 @@ class Page:
         inactive tabs' children are sink-built exactly like a closed
         modal's, so every element consumes its id on every render and
         ids/values never shift when tabs switch.
+
+        ``label`` (M1a, additive) names the tablist for assistive
+        technology; without it the frontend uses the generic name
+        "Tabs". Give each group on a page its own label when a page
+        has more than one. See docs/DECISIONS/0011.
         """
         props: dict[str, Any] = {}
+        if label:
+            props["label"] = label
         _style_props(props, classes, style)
         node = self._add_node("tab_group", props, key=key, container=True)
         return _TabGroupContainer(self, node["children"], str(node["id"]))

@@ -200,6 +200,28 @@ def test_tab_switching_preserves_input_values_and_ids() -> None:
     assert input_node["props"]["value"] == "Ada"
 
 
+def test_tab_group_label_is_optional_and_additive() -> None:
+    # M1a: label= names the tablist for assistive technology. The
+    # pre-M1a call shape (no label) must keep working and must not
+    # invent a label prop (the frontend defaults the name to "Tabs").
+    app = ui.App(title="Tabs")
+
+    @app.page("/")
+    def tabs_page(page: ui.Page) -> None:
+        with page.tab_group(label="Sections", key="named"):  # noqa: SIM117
+            with page.tab("First"):
+                page.text("First body")
+        with page.tab_group(key="unnamed"):  # noqa: SIM117
+            with page.tab("Only"):
+                page.text("Only body")
+
+    session = make_session(app)
+    named = find(session.tree, "key-named")  # type: ignore[arg-type]
+    unnamed = find(session.tree, "key-unnamed")  # type: ignore[arg-type]
+    assert named["props"]["label"] == "Sections"
+    assert "label" not in unnamed["props"]
+
+
 def test_tab_outside_tab_group_raises() -> None:
     app = ui.App(title="Bad")
 

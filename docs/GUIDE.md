@@ -342,7 +342,9 @@ def signup(page: ui.Page) -> None:
 
 On submit, the server stores the collected values, runs each field's
 `validate=` callable, and calls `on_submit` **only if every field
-passes**. A failing field's error is rendered under the field; after
+passes**. A failing field's error is rendered under the field and
+linked to it for assistive technology; keyboard focus moves to the
+first invalid field (back to the submit button on success). After
 a failed submit, editing a field re-validates that field so errors
 clear as the user fixes them. Before any submit attempt, editing a
 field never produces an error.

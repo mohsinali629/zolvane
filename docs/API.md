@@ -209,14 +209,18 @@ aside (fixed width from the `--zv-sidebar-width` token, collapsing
 to full width under the mobile breakpoint) and the other top-level
 children form the main column. Returns a context manager.
 
-#### `page.tab_group(*, key=None, classes=None, style=None)`
+#### `page.tab_group(*, label=None, key=None, classes=None, style=None)`
 
 Group `page.tab(...)` sections under one tab header row. The active
 tab index is framework state on the session, keyed by the group's
 element id — pin it with `key=` if the group is conditional. Only
 the active tab's children reach the tree; inactive tabs' children
 are built but not rendered (so ids and values never shift when tabs
-switch). Returns a context manager.
+switch). `label` names the tablist for assistive technology
+(default "Tabs"; give each group its own label when a page has
+several). Keyboard: one tab stop per group, ArrowLeft/Right and
+Home/End move between headers, Enter/Space activates (manual
+activation). Returns a context manager.
 
 #### `page.tab(label, *, classes=None, style=None)`
 
@@ -468,8 +472,11 @@ reads the field values from the input return values captured by the
 builder closure (the submit dispatch stores the submitted values
 and re-renders before calling it) or from `page.state`. On failure,
 each failing field's error is attached to its node and rendered
-under the field (`aria-invalid="true"`, `role="alert"`), and
-`on_submit` is not called. Returns a context manager.
+under the field (`aria-invalid="true"`, `aria-describedby` linking
+the field to its error, `role="alert"`), and `on_submit` is not
+called. When the submit reply lands, keyboard focus moves to the
+first invalid field, or back to the submit button on success.
+Returns a context manager.
 
 ```python
 with page.form(on_submit=save):

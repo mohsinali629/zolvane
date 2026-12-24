@@ -26,7 +26,14 @@
  * by TreeView into an <aside>), `dataframe` (header-button children
  * render into the table header; the rest into the footer) and `chart`
  * (inline SVG bar/line). Inputs with an `error` prop render it under
- * the field with aria-invalid + role="alert". While an event reply is
+ * the field with aria-invalid, aria-describedby pointing at the error
+ * element, and role="alert" (M1a). Tabs follow the ARIA tabs pattern
+ * with manual activation (M1a): one roving tab stop, ArrowLeft/Right
+ * and Home/End move focus without dispatching, Enter/Space/click
+ * activate through the button's native click. When a form submit's
+ * reply lands, focus moves to the first invalid field, or back to the
+ * submit button on success — never left on <body> (M1a). While an
+ * event reply is
  * outstanding, the clicked button is busy (aria-busy, disabled,
  * spinner) — the app shell passes the set of busy element ids as
  * `busyIds` (Phase 9: a set, so concurrent sends each keep their own
@@ -34,6 +41,7 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -164,9 +172,14 @@ function errorOf(node: UINode): string | undefined {
   return typeof error === "string" && error ? error : undefined;
 }
 
-function FieldError({ error }: { error: string }) {
+/** DOM id of a field's error element (the aria-describedby target). */
+function errorIdFor(node: UINode): string {
+  return `${node.id}-error`;
+}
+
+function FieldError({ node, error }: { node: UINode; error: string }) {
   return (
-    <p className="zv-field-error" role="alert">
+    <p className="zv-field-error" role="alert" id={errorIdFor(node)}>
       {error}
     </p>
   );
@@ -214,6 +227,7 @@ function DraftInputNode({
     style: styleFor(node),
     disabled: boolProp(node, "disabled"),
     "aria-invalid": error ? true : undefined,
+    "aria-describedby": error ? errorIdFor(node) : undefined,
     onBlur: commit,
   };
 
@@ -243,7 +257,7 @@ function DraftInputNode({
           }}
         />
       )}
-      {error && <FieldError error={error} />}
+      {error && <FieldError node={node} error={error} />}
     </div>
   );
 }
@@ -264,6 +278,7 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
         style={styleFor(node)}
         value={stringProp(node, "value")}
         aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorIdFor(node) : undefined}
         onChange={(event) => send(eventMessageFor(node, "change", event.target.value))}
       >
         {options.map((option) => (
@@ -272,28 +287,34 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
           </option>
         ))}
       </select>
-      {error && <FieldError error={error} />}
+      {error && <FieldError node={node} error={error} />}
     </div>
   );
 }
 
 function CheckboxNode({ node, send }: { node: UINode; send: SendEvent }) {
+  const error = errorOf(node);
   return (
-    <label
-      className={classNameFor(node, "zv-checkbox")}
-      style={styleFor(node)}
-      htmlFor={node.id}
-    >
-      <input
-        id={node.id}
-        type="checkbox"
-        checked={boolProp(node, "value")}
-        onChange={(event) =>
-          send(eventMessageFor(node, "change", event.target.checked ? "true" : "false"))
-        }
-      />
-      <span>{stringProp(node, "label")}</span>
-    </label>
+    <>
+      <label
+        className={classNameFor(node, "zv-checkbox")}
+        style={styleFor(node)}
+        htmlFor={node.id}
+      >
+        <input
+          id={node.id}
+          type="checkbox"
+          checked={boolProp(node, "value")}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorIdFor(node) : undefined}
+          onChange={(event) =>
+            send(eventMessageFor(node, "change", event.target.checked ? "true" : "false"))
+          }
+        />
+        <span>{stringProp(node, "label")}</span>
+      </label>
+      {error && <FieldError node={node} error={error} />}
+    </>
   );
 }
 
@@ -372,6 +393,7 @@ function SliderNode({ node, send }: { node: UINode; send: SendEvent }) {
     }
   };
 
+  const error = errorOf(node);
   return (
     <div className="zv-field">
       <label className="zv-field-label" htmlFor={node.id}>
@@ -381,6 +403,8 @@ function SliderNode({ node, send }: { node: UINode; send: SendEvent }) {
       <input
         id={node.id}
         type="range"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorIdFor(node) : undefined}
         className={classNameFor(node, "zv-slider")}
         style={styleFor(node)}
         min={min}
@@ -391,6 +415,7 @@ function SliderNode({ node, send }: { node: UINode; send: SendEvent }) {
         onBlur={flush}
         onKeyUp={flush}
       />
+      {error && <FieldError node={node} error={error} />}
     </div>
   );
 }
@@ -569,14 +594,75 @@ function ButtonContent({ node, busy }: { node: UINode; busy: boolean }) {
 }
 
 function FormNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  // Element id of a submit whose reply has not landed yet (M1a).
+  // While the reply is outstanding the submit button is busy and
+  // disabled, which drops keyboard focus to <body>; when the reply
+  // arrives focus must land somewhere deliberate instead: the first
+  // invalid field after a validation failure (its label + linked
+  // error are announced, and the user is where the fix happens —
+  // chosen over an error summary, which would be new UI the server
+  // knows nothing about), or back on the submit button after a
+  // successful save (the toast announces the outcome).
+  const pendingSubmitRef = useRef<string | null>(null);
+  const baseSend = env.send;
+  // Stable wrapper identity (Phase 9 lesson): children such as modals
+  // key effects on `send`, so a fresh closure per render would tear
+  // those effects down on every tree.
+  const send = useCallback(
+    (message: ClientEventMessage) => {
+      if (message.event === "submit") {
+        pendingSubmitRef.current = message.element_id;
+      }
+      baseSend(message);
+    },
+    [baseSend],
+  );
+
+  // Runs after every render; resolves only once the submit's busy
+  // state has cleared, which is how the app shell signals that the
+  // reply (tree, patch or error) for this submit has landed.
+  useEffect(() => {
+    const pending = pendingSubmitRef.current;
+    if (pending === null || env.busyIds?.has(pending)) {
+      return;
+    }
+    pendingSubmitRef.current = null;
+    const form = formRef.current;
+    if (!form) {
+      return;
+    }
+    // Do not steal focus the user has deliberately moved elsewhere
+    // while a slow reply was outstanding. Focus on <body> (dropped
+    // by the busy-disable) or still inside the form is ours to place.
+    const active = document.activeElement;
+    if (active && active !== document.body && !form.contains(active)) {
+      return;
+    }
+    const invalid = form.querySelector<HTMLElement>(
+      '[aria-invalid="true"]:not([disabled])',
+    );
+    const submit = Array.from(
+      form.querySelectorAll<HTMLElement>("[data-zv-submit-id]"),
+    ).find((element) => element.dataset.zvSubmitId === pending);
+    const target =
+      invalid ??
+      (submit && !submit.hasAttribute("disabled") ? submit : undefined) ??
+      form.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
+      form;
+    target.focus();
+  });
+
   return (
     <form
+      ref={formRef}
+      tabIndex={-1}
       className={classNameFor(node, "zv-form")}
       style={styleFor(node)}
       data-zv-form-id={node.id}
       onSubmit={(event) => event.preventDefault()}
     >
-      {childrenOf(node, env)}
+      {childrenOf(node, { ...env, send })}
     </form>
   );
 }
@@ -616,6 +702,7 @@ function SubmitButtonNode({ node, env }: { node: UINode; env: ViewEnv }) {
   return (
     <button
       type="button"
+      data-zv-submit-id={node.id}
       className={classNameFor(node, `zv-button zv-button-${variant}`)}
       style={styleFor(node)}
       disabled={boolProp(node, "disabled") || busy}
@@ -677,6 +764,7 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
       }
     })();
   };
+  const error = errorOf(node);
   return (
     <div className="zv-field">
       <label className="zv-field-label" htmlFor={node.id}>
@@ -685,11 +773,14 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
       <input
         id={node.id}
         type="file"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorIdFor(node) : undefined}
         className={classNameFor(node, "zv-upload")}
         style={styleFor(node)}
         accept={stringProp(node, "accept") || undefined}
         onChange={onChange}
       />
+      {error && <FieldError node={node} error={error} />}
       {metadata && typeof metadata.name === "string" && (
         <span className="zv-file-info">
           {metadata.name}
@@ -700,28 +791,146 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
   );
 }
 
+/**
+ * Tab group (M1a): the ARIA tabs pattern with manual activation.
+ *
+ * Server selection stays authoritative — `props.active` decides which
+ * panel has content, and activation is still a `click` event on the
+ * tab node. Keyboard focus is a separate, purely local concern:
+ * exactly one header is the tab stop (roving tabindex), ArrowLeft/
+ * Right and Home/End move focus immediately without dispatching, and
+ * Enter/Space/click activate. Enter and Space are deliberately NOT
+ * handled in onKeyDown: a native <button> already turns them into a
+ * click, so dispatching from both would send the activation twice.
+ * Tab headers are never disabled while a reply is outstanding, so a
+ * delayed reply cannot drop focus to <body>; if the server keeps the
+ * old selection (failed selection), focus simply stays on the header
+ * the user activated while aria-selected keeps telling the truth.
+ */
 function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
   const tabs = node.children ?? [];
   const active = tabs.find((tab) => tab.props.active === true) ?? tabs[0];
+  // The header keyboard focus last landed on, if it still exists.
+  // Distinct from server selection: arrowing to an inactive tab moves
+  // the tab stop there without selecting it.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const hadFocusRef = useRef(false);
+  const tabStopId = tabs.some((tab) => tab.id === focusedId)
+    ? focusedId
+    : active?.id;
+
+  // A focused tab that disappears (conditional tabs) would leave
+  // focus on <body>; hand it to the selected tab instead. Only when
+  // focus is actually lost — never steal it from wherever the user
+  // has since put it.
+  useEffect(() => {
+    if (focusedId === null || tabs.some((tab) => tab.id === focusedId)) {
+      return;
+    }
+    setFocusedId(null);
+    if (
+      hadFocusRef.current &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      const target = active ? tabRefs.current.get(active.id) : undefined;
+      target?.focus();
+    }
+  });
+
+  const onKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (tabs.length === 0) {
+      return;
+    }
+    // In RTL, ArrowRight points at the previous tab visually.
+    const rtl =
+      event.currentTarget.closest("[dir]")?.getAttribute("dir") === "rtl" ||
+      window.getComputedStyle(event.currentTarget).direction === "rtl";
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+        nextIndex = index + (rtl ? -1 : 1);
+        break;
+      case "ArrowLeft":
+        nextIndex = index + (rtl ? 1 : -1);
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const next = tabs[(nextIndex + tabs.length) % tabs.length];
+    if (!next) {
+      return;
+    }
+    setFocusedId(next.id);
+    tabRefs.current.get(next.id)?.focus();
+  };
+
   return (
     <div className={classNameFor(node, "zv-tabs")} style={styleFor(node)}>
-      <div className="zv-tab-headers" role="tablist">
-        {tabs.map((tab) => (
+      <div
+        className="zv-tab-headers"
+        role="tablist"
+        aria-label={stringProp(node, "label") || "Tabs"}
+        aria-orientation="horizontal"
+      >
+        {tabs.map((tab, index) => (
           <button
             key={tab.id}
+            ref={(element) => {
+              if (element) {
+                tabRefs.current.set(tab.id, element);
+              } else {
+                tabRefs.current.delete(tab.id);
+              }
+            }}
             type="button"
             role="tab"
+            id={`${tab.id}-tab`}
             aria-selected={tab === active}
+            aria-controls={`${tab.id}-panel`}
+            tabIndex={tab.id === tabStopId ? 0 : -1}
             className="zv-tab-header"
-            onClick={() => env.send(eventMessageFor(tab, "click"))}
+            onFocus={() => {
+              hadFocusRef.current = true;
+              setFocusedId(tab.id);
+            }}
+            onKeyDown={(event) => onKeyDown(event, index)}
+            onClick={() => {
+              setFocusedId(tab.id);
+              env.send(eventMessageFor(tab, "click"));
+            }}
           >
             {stringProp(tab, "label")}
           </button>
         ))}
       </div>
-      <div className="zv-tab-panel" role="tabpanel">
-        {active ? childrenOf(active, env) : null}
-      </div>
+      {tabs.map((tab) => {
+        const selected = tab === active;
+        return (
+          <div
+            key={tab.id}
+            className="zv-tab-panel"
+            role="tabpanel"
+            id={`${tab.id}-panel`}
+            aria-labelledby={`${tab.id}-tab`}
+            hidden={!selected}
+            tabIndex={selected ? 0 : -1}
+          >
+            {selected ? childrenOf(tab, env) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
