@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M3b session expiry/rotation built and verified locally, independent review pending; M3a PASS; M2 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (0.1.0b4 prepared for TestPyPI after M2/M3 closed with independent reviewer PASS verdicts; 0.1.0b3 on TestPyPI until upload, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1005,9 +1005,11 @@ test-suite and a coverage-pragma comment only).
   login; no-hook behaviour unchanged; no frontend change.
   Suite: pytest **350 passed, 7 skipped** (333 + 17 new auth
   integration tests); vitest **86 passed** (frontend untouched);
-  ruff/format/mypy strict clean. No browser check run locally —
-  independent Chromium review pending (cookie transport through
-  the real frontend is the browser-only proof). Remaining
+  ruff/format/mypy strict clean. Independent review PASS,
+  including Chromium cookie-transport proof through the real
+  frontend (no-cookie refusal, principal rendering, mid-tab
+  cookie swap restoring as the new principal with no prior data).
+  Remaining
   honestly: ids still in URLs/proxy logs, no login/user store,
   SSE revocation latency ≤ one keep-alive interval.
 - **M3b — session expiry/rotation hardening (2026-12-25):**
@@ -1025,11 +1027,26 @@ test-suite and a coverage-pragma comment only).
   transparently and restarts fresh with a notice on expiry.
   Fake-clock tests throughout. Suite: pytest **366 passed, 7
   skipped** (350 + 16 new); vitest **90 passed** (86 + 4 new);
-  ruff/format/mypy strict/tsc/eslint clean. No browser check run
-  locally — independent Chromium review pending. Remaining
+  ruff/format/mypy strict/tsc/eslint clean. Independent review
+  PASS, including Chromium rotation adoption and idle-expiry
+  restart proof and a clean-venv suite run from declared deps.
+  Remaining
   honestly: ids still in URLs/proxy logs (rotation bounds, not
   stops, the leak), active-replay attacker without `auth` bounded
   only by absolute cap, channel expiry enforced within ~15 s.
+- **0.1.0b4 release prep (2026-12-25):** version bumped
+  0.1.0b3 → 0.1.0b4; CHANGELOG `[Unreleased]` moved under
+  `## [0.1.0b4] - 2026-12-25` with a prominent behaviour-change
+  callout for the M3b secure-by-default session bounds (24 h
+  absolute lifetime, hourly id rotation, opt-outs); README/GUIDE/
+  SECURITY/API truth pass (b3 on TestPyPI today, b4 prepared,
+  nothing on real PyPI). Wheel + sdist built into `dist/`
+  alongside the older artifacts and `twine check` passed;
+  packaging suite 7 passed; fresh-venv install smoke from the b4
+  wheel passed (version/CLI, counter served with Node off PATH).
+  **b4 is prepared and verified locally, not published** — upload
+  to TestPyPI uses the maintainer's token; real PyPI still needs
+  its own explicit go-ahead.
 
 ## Test status
 
@@ -1314,12 +1331,15 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Real PyPI release (maintainer only):** 0.1.0b3 was published
-   to TestPyPI on 2026-12-25 (wheel 144,794 B, sdist 337,865 B)
-   and install-from-TestPyPI verified in a fresh venv
-   (`__version__ == 0.1.0b3`); b2 was never published and is
-   superseded. Real PyPI (pypi.org API token — a separate account
-   from TestPyPI) still needs its own explicit go-ahead.
+1. **Publish 0.1.0b4 to TestPyPI (maintainer only):** b4
+   artifacts are built and verified locally in `dist/`
+   (2026-12-25; M2/M3 changes, each independently reviewed).
+   TestPyPI currently serves 0.1.0b3 until the b4 upload lands;
+   the upload itself uses the maintainer's TestPyPI token. After
+   upload: fresh-venv install-from-TestPyPI smoke, then flip
+   README/GUIDE/PROJECT_STATUS status wording. Real PyPI
+   (pypi.org API token — a separate account from TestPyPI) still
+   needs its own explicit go-ahead.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload
    the prepared `.github/workflows/ci.yml` (copy at
    `~/workspace/your_files/ci.yml`) — **required before the next

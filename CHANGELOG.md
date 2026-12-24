@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b4] - 2026-12-25
+
+M2/M3 release: client patch path-copying, stream batching and
+protocol-3 sequenced delta frames, an auth hook with
+session/principal binding, and session expiry/rotation hardening.
+Each change was independently reviewed (real-browser Chromium
+checks included) before this release was prepared. `0.1.0b4` is
+prepared for TestPyPI (`0.1.0b3` is the version on TestPyPI until
+the b4 upload; nothing is on real PyPI yet).
+
+> **Behaviour change vs 0.1.0b3 — secure-by-default session
+> bounds:** sessions now die after 24 hours however active they
+> are (`session_max_lifetime=86400`) and session ids rotate
+> hourly on activity (`session_rotation_interval=3600`, old id
+> valid for a 60-second grace window); the 30-minute idle timeout
+> is unchanged but now configurable (`session_idle_timeout=1800`).
+> Long-lived sessions (e.g. a wall dashboard) reset daily — the
+> bundled frontend restarts transparently with a visible notice.
+> Opt out per bound with `None`, e.g.
+> `App(session_max_lifetime=None, session_rotation_interval=None)`.
+> Non-browser clients must adopt the current `session_id` carried
+> in replies/responses, or disable rotation. See ADR 0014.
+
 ### Added
 
 - **Session expiry + id rotation (M3b):** additive `App` options

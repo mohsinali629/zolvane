@@ -31,6 +31,6 @@ from zolvane import validators
 from zolvane.app import App, AuthRequest, Page
 from zolvane.session import UploadedFile
 
-__version__ = "0.1.0b3"
+__version__ = "0.1.0b4"
 
 __all__ = ["App", "AuthRequest", "Page", "UploadedFile", "__version__", "validators"]

@@ -10,9 +10,9 @@ write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
 > **Status:** beta. `0.1.0b3` is published on
-> [TestPyPI](https://test.pypi.org/project/zolvane/0.1.0b3/)
-> (`0.1.0b2` was prepared but never published and is superseded by
-> b3). Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
+> [TestPyPI](https://test.pypi.org/project/zolvane/0.1.0b3/) today;
+> `0.1.0b4` is the current codebase version, prepared for TestPyPI.
+> Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
 > [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
