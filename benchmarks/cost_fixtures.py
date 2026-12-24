@@ -186,11 +186,14 @@ def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> 
     for both frame formats.
     """
     legacy_slow = 0
+    legacy_slow_current = 0
     delta_slow = 0
     accumulated = ""
     for seq in range(1, chunks + 1):
         accumulated += chunk
+        # Pre-M2b baseline frames had no seq; current legacy frames do.
         legacy_slow += _frame_bytes({"key": key, "chunk": chunk, "text": accumulated})
+        legacy_slow_current += _legacy_frame_bytes(key, seq, chunk, accumulated)
         delta_slow += _delta_frame_bytes(key, seq, chunk)
     legacy_rapid = 0
     delta_rapid = 0
@@ -231,7 +234,7 @@ def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> 
         "current_frames": legacy_slow,
         "batched_frames": legacy_rapid,
         "batched_frame_count": rapid_frame_count,
-        "batched_slow_frames": legacy_slow,
+        "batched_slow_frames": legacy_slow_current,
         "delta_slow_frames": delta_slow,
         "delta_rapid_frames": delta_rapid,
         "delta_rapid_frame_count": rapid_frame_count,

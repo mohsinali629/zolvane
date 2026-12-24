@@ -127,7 +127,7 @@ simulated offline in the exact wire formats
 | --- | --- | --- |
 | Pre-M2b legacy, one frame per chunk | 1,000 | 2,068,000 B |
 | Batched legacy, rapid producer | 4 | 14,432 B (0.70%) |
-| Batched legacy, slower than the window | 1,000 | 2,068,000 B |
+| Batched legacy, slower than the window | 1,000 | 2,079,893 B |
 | Delta, slower than the window | 1,000 | 65,893 B (3.2%) |
 | Batched + delta, rapid producer | 4 | 4,240 B (0.21%) |
 
