@@ -8,7 +8,8 @@
  *     belongs to the page that created it, so an id from another page
  *     of the same app must not be reused here). Otherwise create a
  *     fresh session with POST /api/sessions for the current path
- *     (protocol 2: patch replies enabled — see ./patch.ts).
+ *     (protocol 3: patch replies + sequenced stream deltas — see
+ *     ./patch.ts; falls back to protocol 2 against an older server).
  *  2. Open WebSocket /ws/{session_id}; render every {"type":"tree"}
  *     message and apply every {"type":"patch"} message to the local
  *     tree; show {"type":"error"} messages in a visible banner. While a
@@ -19,16 +20,29 @@
  *     exactly one reply in send order, so a blur-commit `change` reply
  *     must not be mistaken for a later submit's reply (M1a fix pass).
  *  3. Open the SSE channel /api/sessions/{session_id}/events for
- *     streaming: "stream" events update stream_output nodes locally,
- *     "refresh" re-fetches the tree, and an "error" event (a generator
- *     raised mid-stream) is shown in the error banner.
+ *     streaming: sequenced "stream" delta events append to
+ *     stream_output nodes in order (legacy full-text frames set the
+ *     text), a sequence gap/unknown key resyncs from the tree,
+ *     "refresh" re-fetches the tree, and an "error" event (a
+ *     generator raised mid-stream) is shown in the error banner.
+ *     SSE reconnects also resync, so frames missed while the channel
+ *     was down are recovered from the snapshot, never guessed.
  *  4. On WebSocket close, retry with backoff (3 attempts: ~0.5s, 1s, 2s).
  *     If reconnecting fails, fetch the session's latest tree over HTTP so
  *     the user at least sees their last known state.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { applyPatch, applyStreamText } from "./patch";
+import {
+  applyPatch,
+  applyStreamFrame,
+  createStreamSyncState,
+  isStreamDesynced,
+  noteStreamTerminal,
+  parseStreamFrame,
+  reconcileStreamTree,
+  treeHasStreamOutput,
+} from "./patch";
 import { TreeView } from "./renderer";
 import { ToastRegion, type ToastItem } from "./toasts";
 import {
@@ -41,7 +55,12 @@ import {
   ThemeToggle,
   type Theme,
 } from "./theme";
-import type { ClientEventMessage, Effect, ServerMessage, UITree } from "./types";
+import type {
+  ClientEventMessage,
+  Effect,
+  ServerMessage,
+  UITree,
+} from "./types";
 
 const SESSION_STORAGE_KEY = "zv-session-id";
 /** The path the stored session id was created for (Phase 9). */
@@ -55,16 +74,24 @@ interface CreatedSession {
   effects?: Effect[];
 }
 
-async function createSession(path: string): Promise<CreatedSession> {
+async function createSession(
+  path: string,
+  protocol = 3,
+): Promise<CreatedSession> {
   const response = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    // Protocol 2: the server may answer events with patch replies
-    // instead of full trees (it falls back to trees whenever a patch
-    // would not be smaller). Session creation still returns a tree.
-    body: JSON.stringify({ path, protocol: 2 }),
+    // Protocol 3: patch replies (protocol 2) plus sequenced stream
+    // delta frames. Session creation still returns a full tree.
+    body: JSON.stringify({ path, protocol }),
   });
   if (!response.ok) {
+    // An older server rejects protocol 3 with 400: degrade to
+    // protocol 2 (patch replies + legacy full-text stream frames,
+    // which this frontend still applies) instead of failing.
+    if (protocol === 3 && response.status === 400) {
+      return createSession(path, 2);
+    }
     throw new Error(`session creation failed (HTTP ${response.status})`);
   }
   return (await response.json()) as CreatedSession;
@@ -107,6 +134,14 @@ export default function App() {
   const unmountedRef = useRef(false);
   const reconnectTimerRef = useRef<number | undefined>(undefined);
   const toastIdRef = useRef(0);
+  // Mirror of the rendered tree for synchronous stream-frame
+  // application and snapshot reconciliation (M2b step 2): SSE frames
+  // and resync fetches race tree/patch replies, so decisions need
+  // the current tree outside React state updaters.
+  const treeRef = useRef<UITree | null>(null);
+  const streamSyncRef = useRef(createStreamSyncState());
+  const resyncInFlightRef = useRef(false);
+  const resyncPendingRef = useRef(false);
   const appThemeAppliedRef = useRef(false);
 
   const dismissToast = useCallback((id: number) => {
@@ -142,6 +177,66 @@ export default function App() {
       setTheme(resolveAppTheme(appTheme));
     }
   }, []);
+
+  // Adopt a tree snapshot (creation, restore, tree/patch reply,
+  // resync fetch), reconciling stream nodes against local delta
+  // state so an older snapshot cannot regress streamed text.
+  const commitTree = useCallback((next: UITree): UITree => {
+    const reconciled = reconcileStreamTree(
+      treeRef.current,
+      next,
+      streamSyncRef.current,
+    );
+    treeRef.current = reconciled;
+    setTree(reconciled);
+    return reconciled;
+  }, []);
+
+  // Re-fetch the authoritative tree (stream gap/unknown key,
+  // terminal refresh, SSE reconnect). Coalesces concurrent calls;
+  // retries a bounded number of times while the key that triggered
+  // it is still desynced (a snapshot that has not caught up yet),
+  // so a bogus future seq cannot fetch-storm.
+  const resyncTree = useCallback(
+    async (id: string, key?: string): Promise<void> => {
+      if (resyncInFlightRef.current) {
+        resyncPendingRef.current = true;
+        return;
+      }
+      resyncInFlightRef.current = true;
+      try {
+        let attempts = 0;
+        for (;;) {
+          const restored = await fetchTree(id);
+          if (unmountedRef.current || sessionIdRef.current !== id) {
+            return;
+          }
+          if (restored) {
+            commitTree(restored);
+          }
+          attempts += 1;
+          if (
+            restored &&
+            key !== undefined &&
+            isStreamDesynced(streamSyncRef.current, key) &&
+            attempts < 3
+          ) {
+            continue;
+          }
+          if (resyncPendingRef.current) {
+            resyncPendingRef.current = false;
+            attempts = 0;
+            continue;
+          }
+          return;
+        }
+      } finally {
+        resyncInFlightRef.current = false;
+        resyncPendingRef.current = false;
+      }
+    },
+    [commitTree],
+  );
 
   useEffect(() => {
     applyTheme(theme);
@@ -206,12 +301,14 @@ export default function App() {
         });
       }
       if (message.type === "tree") {
-        setTree(message.tree);
+        commitTree(message.tree);
         setError(null);
         applyAppTheme(message.tree.theme);
         pushEffects(message.effects);
       } else if (message.type === "patch") {
-        setTree((current) => (current ? applyPatch(current, message.ops) : current));
+        if (treeRef.current) {
+          commitTree(applyPatch(treeRef.current, message.ops));
+        }
         setError(null);
         pushEffects(message.effects);
       } else {
@@ -237,65 +334,146 @@ export default function App() {
       // Out of retries: restore the last known tree over HTTP.
       void fetchTree(sessionId).then((restored) => {
         if (restored) {
-          setTree(restored);
+          commitTree(restored);
         }
         setError(
           "Connection to the server was lost. Showing the last known state — reload the page to reconnect.",
         );
       });
     };
-  }, []);
+  }, [commitTree]);
 
-  // SSE channel (Phase 4 streaming): "stream" events update the
-  // matching stream_output node's text locally; a "refresh" event (a
-  // generator finished) re-fetches the whole tree over HTTP.
-  const openEventStream = useCallback((id: string) => {
-    if (typeof EventSource === "undefined") {
-      return;
-    }
-    eventSourceRef.current?.close();
-    const source = new EventSource(`/api/sessions/${id}/events`);
-    eventSourceRef.current = source;
-    source.addEventListener("stream", (event: MessageEvent<string>) => {
-      try {
-        const data = JSON.parse(event.data) as { key: string; text: string };
-        setTree((current) =>
-          current ? applyStreamText(current, data.key, data.text) : current,
-        );
-      } catch {
-        // A malformed stream event must not break the page.
-      }
-    });
-    source.addEventListener("refresh", () => {
-      void fetchTree(id).then((restored) => {
-        if (restored && !unmountedRef.current) {
-          setTree(restored);
-        }
-      });
-    });
-    // A generator that raises mid-stream produces an SSE "error" event
-    // with {"key", "message"}: show it in the error banner so the
-    // partial buffer is not mistaken for a finished stream. (Native
-    // EventSource connection errors also use the "error" event name
-    // but carry no data — those are ignored here; the banner is only
-    // for server-sent stream failures.)
-    source.addEventListener("error", (event: MessageEvent<string>) => {
-      if (typeof event.data !== "string" || !event.data) {
+  // SSE channel (Phase 4 streaming; sequenced deltas M2b step 2):
+  // "stream" delta events append in sequence order, legacy full-text
+  // frames set the text, a gap/unknown key resyncs from the tree,
+  // "refresh" (a generator finished) re-fetches the whole tree, and
+  // reconnects resync so missed frames are recovered from the
+  // snapshot rather than guessed.
+  const openEventStream = useCallback(
+    (id: string) => {
+      if (typeof EventSource === "undefined") {
         return;
       }
-      try {
-        const data = JSON.parse(event.data) as { message?: unknown };
-        setError(
-          typeof data.message === "string"
-            ? data.message
-            : "A background stream failed before it finished.",
+      eventSourceRef.current?.close();
+      const source = new EventSource(`/api/sessions/${id}/events`);
+      eventSourceRef.current = source;
+      let opened = false;
+      source.onopen = () => {
+        const reconnect = opened;
+        opened = true;
+        // On reconnect, frames may have been missed while the
+        // channel was down. On first open, a stream may already be
+        // running (started before subscribing). Either way the
+        // snapshot's published text/seq is the safe baseline.
+        if (
+          reconnect ||
+          (treeRef.current !== null && treeHasStreamOutput(treeRef.current))
+        ) {
+          void resyncTree(id);
+        }
+      };
+      source.addEventListener("stream", (event: MessageEvent<string>) => {
+        let data: unknown;
+        try {
+          data = JSON.parse(event.data) as unknown;
+        } catch {
+          // A malformed stream event must not break the page.
+          return;
+        }
+        const frame = parseStreamFrame(data);
+        if (!frame) {
+          // Malformed frame for a recognisable key: resync rather
+          // than guess; unrecognisable payloads are ignored.
+          const key =
+            typeof data === "object" && data !== null
+              ? (data as Record<string, unknown>).key
+              : undefined;
+          if (typeof key === "string" && key) {
+            void resyncTree(id, key);
+          }
+          return;
+        }
+        if (!treeRef.current) {
+          void resyncTree(id, frame.key);
+          return;
+        }
+        const result = applyStreamFrame(
+          treeRef.current,
+          frame,
+          streamSyncRef.current,
         );
-      } catch {
-        // Not a server stream-error payload — ignore.
-      }
-    });
-  }, []);
-
+        if (result.tree !== treeRef.current) {
+          treeRef.current = result.tree;
+          setTree(result.tree);
+        }
+        if (result.action === "resync") {
+          void resyncTree(id, frame.key);
+        }
+      });
+      source.addEventListener("refresh", (event: MessageEvent<string>) => {
+        // Terminal refresh carries {key, seq, length}: record the
+        // published watermark so the resync can prove it caught up,
+        // then re-fetch the authoritative tree (completion render).
+        let key: string | undefined;
+        try {
+          const data = JSON.parse(event.data) as Record<string, unknown>;
+          if (
+            typeof data.key === "string" &&
+            typeof data.seq === "number" &&
+            Number.isInteger(data.seq)
+          ) {
+            key = data.key;
+            noteStreamTerminal(
+              treeRef.current,
+              streamSyncRef.current,
+              data.key,
+              data.seq,
+              typeof data.length === "number" ? data.length : undefined,
+            );
+          }
+        } catch {
+          // Older servers send an empty refresh payload: plain resync.
+        }
+        void resyncTree(id, key);
+      });
+      // A generator that raises mid-stream produces an SSE "error"
+      // event with {"key", "message", "seq", "length"}: show it in
+      // the error banner so the partial buffer is not mistaken for a
+      // finished stream. (Native EventSource connection errors also
+      // use the "error" event name but carry no data — those are
+      // ignored here; the banner is only for server-sent failures.
+      // The refresh that follows resyncs the text.)
+      source.addEventListener("error", (event: MessageEvent<string>) => {
+        if (typeof event.data !== "string" || !event.data) {
+          return;
+        }
+        try {
+          const data = JSON.parse(event.data) as Record<string, unknown>;
+          setError(
+            typeof data.message === "string"
+              ? data.message
+              : "A background stream failed before it finished.",
+          );
+          if (
+            typeof data.key === "string" &&
+            typeof data.seq === "number" &&
+            Number.isInteger(data.seq)
+          ) {
+            noteStreamTerminal(
+              treeRef.current,
+              streamSyncRef.current,
+              data.key,
+              data.seq,
+              typeof data.length === "number" ? data.length : undefined,
+            );
+          }
+        } catch {
+          // Not a server stream-error payload — ignore.
+        }
+      });
+    },
+    [resyncTree],
+  );
   useEffect(() => {
     unmountedRef.current = false;
     let cancelled = false;
@@ -303,7 +481,9 @@ export default function App() {
     const start = async () => {
       try {
         const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-        const storedPath = window.sessionStorage.getItem(SESSION_PATH_STORAGE_KEY);
+        const storedPath = window.sessionStorage.getItem(
+          SESSION_PATH_STORAGE_KEY,
+        );
         // Path-aware restore (Phase 9): a session id is bound to the
         // page that created it — its tree and handlers belong to
         // that page's builder — so only restore when the id was
@@ -321,7 +501,7 @@ export default function App() {
         if (stored && restored) {
           sessionIdRef.current = stored;
           setSessionId(stored);
-          setTree(restored);
+          commitTree(restored);
           applyAppTheme(restored.theme);
         } else {
           const created = await createSession(window.location.pathname);
@@ -330,12 +510,15 @@ export default function App() {
           }
           sessionIdRef.current = created.session_id;
           setSessionId(created.session_id);
-          window.sessionStorage.setItem(SESSION_STORAGE_KEY, created.session_id);
+          window.sessionStorage.setItem(
+            SESSION_STORAGE_KEY,
+            created.session_id,
+          );
           window.sessionStorage.setItem(
             SESSION_PATH_STORAGE_KEY,
             window.location.pathname,
           );
-          setTree(created.tree);
+          commitTree(created.tree);
           applyAppTheme(created.tree.theme);
           pushEffects(created.effects);
         }
@@ -363,7 +546,7 @@ export default function App() {
       socketRef.current?.close();
       eventSourceRef.current?.close();
     };
-  }, [connect, openEventStream]);
+  }, [commitTree, connect, openEventStream]);
 
   const send = useCallback((message: ClientEventMessage) => {
     const socket = socketRef.current;

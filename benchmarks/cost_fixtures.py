@@ -17,18 +17,18 @@ Development-only, deterministic, no network. Two fixture families:
 
 2. **Stream payload cost** for a deterministic 1,000-chunk stream of
    4-byte ASCII chunks. Frames are built byte-for-byte the way the
-   server builds them (``event: stream`` + ``data:`` +
-   ``json.dumps({"key", "chunk", "text"})`` — see
-   ``src/zolvane/server.py`` publish path), so the byte total is the
-   actual wire format, simulated offline rather than captured live.
-   Three regimes are reported: pre-M2b one-frame-per-chunk (the
-   2,068,000 B baseline), M2b step 1 batching (50 ms window /
-   1,024 pending chars — a rapid producer flushes on the size bound;
-   a producer slower than the window still publishes per chunk, so
-   batching alone does not help slow streams), and the delta
-   *model* for M2b step 2 (same framing, ``seq`` instead of
-   accumulated ``text``), plus the master plan's compact-JSON
-   arithmetic reproduced for reference. Models are labelled models.
+   server builds them (``event: stream`` + ``data:`` + ``json.dumps``
+   of the frame dict — see ``src/zolvane/server.py`` publish path),
+   so byte totals are the actual wire formats, simulated offline
+   rather than captured live. Regimes reported: pre-M2b
+   one-frame-per-chunk legacy frames (the 2,068,000 B baseline,
+   reproducible before-number), M2b step 1 batching with legacy
+   frames (50 ms window / 1,024 pending chars — a rapid producer
+   flushes on the size bound; a producer slower than the window
+   still publishes per chunk), and M2b step 2 sequenced delta frames
+   ``{"key", "seq", "chunk"}`` for slow (per-chunk flush) and rapid
+   (batched) producers, plus the master plan's compact-JSON
+   arithmetic reproduced for reference.
 
 Usage (from the repository root)::
 
@@ -162,43 +162,58 @@ BATCH_WINDOW_SECONDS = _STREAM_BATCH_WINDOW_SECONDS
 BATCH_MAX_CHARS = _STREAM_BATCH_MAX_CHARS
 
 
-def _frame_bytes(key: str, chunk: str, text: str) -> int:
-    data = json.dumps({"key": key, "chunk": chunk, "text": text})
+def _frame_bytes(payload: dict[str, Any]) -> int:
+    data = json.dumps(payload)
     return len(f"event: stream\ndata: {data}\n\n".encode())
 
 
-def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> dict[str, int]:
-    """Frame bytes: pre-M2b per-chunk, M2b batched, delta model.
+def _legacy_frame_bytes(key: str, seq: int, chunk: str, text: str) -> int:
+    return _frame_bytes({"key": key, "seq": seq, "chunk": chunk, "text": text})
 
-    The batched figure simulates a rapid producer (all chunks arrive
-    inside one window), so flushes happen on the 1,024-char bound
-    and at the terminal item. A producer slower than the 50 ms
-    window flushes per chunk — identical bytes to pre-M2b — which
-    is reported as ``batched_slow_frames`` rather than hidden.
+
+def _delta_frame_bytes(key: str, seq: int, chunk: str) -> int:
+    return _frame_bytes({"key": key, "seq": seq, "chunk": chunk})
+
+
+def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> dict[str, int]:
+    """Frame bytes before/after M2b batching + sequenced deltas.
+
+    Slow producer: chunks spaced beyond the batch window flush one
+    frame each — legacy frames carry the accumulated text (the
+    quadratic 2,068,000 B baseline), delta frames carry only the
+    chunk. Rapid producer: all chunks arrive inside one window, so
+    flushes happen on the 1,024-char bound and at the terminal item,
+    for both frame formats.
     """
-    current = 0
-    delta_model = 0
+    legacy_slow = 0
+    delta_slow = 0
     accumulated = ""
     for seq in range(1, chunks + 1):
         accumulated += chunk
-        current += _frame_bytes(key, chunk, accumulated)
-        delta_data = json.dumps({"key": key, "chunk": chunk, "seq": seq})
-        delta_model += len(f"event: stream\ndata: {delta_data}\n\n".encode())
-    batched = 0
-    batched_frame_count = 0
+        legacy_slow += _frame_bytes({"key": key, "chunk": chunk, "text": accumulated})
+        delta_slow += _delta_frame_bytes(key, seq, chunk)
+    legacy_rapid = 0
+    delta_rapid = 0
+    rapid_frame_count = 0
     pending = ""
     accumulated = ""
+    seq = 0
     for _ in range(chunks):
         accumulated += chunk
         pending += chunk
         if len(pending) >= BATCH_MAX_CHARS:
-            batched += _frame_bytes(key, pending, accumulated)
-            batched_frame_count += 1
+            seq += 1
+            legacy_rapid += _legacy_frame_bytes(key, seq, pending, accumulated)
+            delta_rapid += _delta_frame_bytes(key, seq, pending)
+            rapid_frame_count += 1
             pending = ""
     if pending:  # terminal flush
-        batched += _frame_bytes(key, pending, accumulated)
-        batched_frame_count += 1
-    refresh = len(f"event: refresh\ndata: {json.dumps({})}\n\n".encode())
+        seq += 1
+        legacy_rapid += _legacy_frame_bytes(key, seq, pending, accumulated)
+        delta_rapid += _delta_frame_bytes(key, seq, pending)
+        rapid_frame_count += 1
+    refresh_data = json.dumps({"key": key, "seq": seq, "length": len(accumulated)})
+    refresh = len(f"event: refresh\ndata: {refresh_data}\n\n".encode())
     # Master-plan arithmetic: compact JSON payloads only, no SSE framing.
     plan_current = sum(
         len(
@@ -213,11 +228,14 @@ def stream_costs(chunks: int = 1000, chunk: str = "abcd", key: str = "demo") -> 
         for i in range(1, chunks + 1)
     )
     return {
-        "current_frames": current,
-        "batched_frames": batched,
-        "batched_frame_count": batched_frame_count,
-        "batched_slow_frames": current,
-        "delta_model_frames": delta_model,
+        "current_frames": legacy_slow,
+        "batched_frames": legacy_rapid,
+        "batched_frame_count": rapid_frame_count,
+        "batched_slow_frames": legacy_slow,
+        "delta_slow_frames": delta_slow,
+        "delta_rapid_frames": delta_rapid,
+        "delta_rapid_frame_count": rapid_frame_count,
+        "delta_model_frames": delta_slow,
         "refresh_frame": refresh,
         "plan_current_payload": plan_current,
         "plan_delta_payload": plan_delta,
@@ -256,16 +274,21 @@ def main() -> int:
     costs = stream_costs()
     print(
         f"\n1,000-chunk stream (4-byte chunks, 4,000 B final text):\n"
-        f"  pre-M2b, one frame per chunk:      {costs['current_frames']:,} B "
-        f"(+ {costs['refresh_frame']} B refresh frame)\n"
-        f"  M2b batched, rapid producer:       {costs['batched_frames']:,} B "
+        f"  pre-M2b legacy, one frame per chunk: {costs['current_frames']:,} B\n"
+        f"  terminal refresh frame (current):    {costs['refresh_frame']} B "
+        f"(key/seq/length metadata, rapid-producer seq)\n"
+        f"  M2b batched legacy, rapid producer:  {costs['batched_frames']:,} B "
         f"in {costs['batched_frame_count']} frames "
         f"({costs['batched_frames'] / costs['current_frames'] * 100:.2f}% of pre-M2b)\n"
-        f"  M2b batched, slower than window:   {costs['batched_slow_frames']:,} B "
-        f"(per-chunk flush; batching does not help slow streams)\n"
-        f"  delta model, same framing:         {costs['delta_model_frames']:,} B "
-        f"({costs['delta_model_frames'] / costs['current_frames'] * 100:.1f}% of pre-M2b)\n"
-        f"  master-plan payload arithmetic:    {costs['plan_current_payload']:,} B vs "
+        f"  M2b batched legacy, slow producer:   {costs['batched_slow_frames']:,} B "
+        f"(per-chunk flush; batching alone does not help slow streams)\n"
+        f"  M2b delta, slow producer:            {costs['delta_slow_frames']:,} B "
+        f"in 1,000 frames "
+        f"({costs['delta_slow_frames'] / costs['current_frames'] * 100:.1f}% of pre-M2b)\n"
+        f"  M2b batched + delta, rapid:          {costs['delta_rapid_frames']:,} B "
+        f"in {costs['delta_rapid_frame_count']} frames "
+        f"({costs['delta_rapid_frames'] / costs['current_frames'] * 100:.2f}% of pre-M2b)\n"
+        f"  master-plan payload arithmetic:      {costs['plan_current_payload']:,} B vs "
         f"{costs['plan_delta_payload']:,} B (compact JSON, no framing)"
     )
     assets = frontend_asset_costs()

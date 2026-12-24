@@ -85,8 +85,11 @@ in sync with Python-side component state over a persistent connection.
   `POST /api/sessions` with body `{"path": "/"}` →
   `{"session_id": "...", "tree": {...}}`, and opens
   `WebSocket /ws/{session_id}`. **(Phase 4)** The creation body may
-  carry `"protocol": 2` to negotiate patch replies (below); creation
-  itself always returns the full tree.
+  carry `"protocol": 2` to negotiate patch replies (below), or
+  `"protocol": 3` for patch replies plus sequenced stream delta
+  frames (ADR 0012); creation itself always returns the full tree.
+  `GET /api/sessions/{id}/tree` re-renders, so it is an authoritative
+  resync snapshot (including published stream text/seq).
 - **Client → server events:** WebSocket messages of the form
   `{"type": "event", "element_id": "el-2", "event": "click"}` or
   `{"type": "event", "element_id": "el-3", "event": "change",
@@ -198,22 +201,30 @@ in sync with Python-side component state over a persistent connection.
   sync generator runs in a worker thread (`asyncio.to_thread`) so it
   never blocks the event loop — and each yielded string is appended
   to the session's stream buffer as it arrives. Publishing is
-  coalesced (M2b step 1): `event: stream` frames with data
-  `{"key", "chunk", "text"}` (`chunk` the delta since the previous
-  frame, `text` the full accumulated buffer) go out at most once
-  per 50 ms window or 1,024 pending characters, with terminal
-  events flushing immediately. The frontend applies stream events to the
-  matching `stream_output` node locally. When the generator finishes,
-  the server re-renders and publishes `event: refresh`; the frontend
-  re-fetches the tree over HTTP (the simplest correct completion —
-  ADR 0007). If the generator **raises**, the server first publishes
-  `event: error` with data `{"key", "message"}` (a generic message —
-  the traceback is logged server-side only) and the frontend shows it
+  coalesced (M2b step 1) and sequenced (step 2, ADR 0012):
+  protocol-3 `event: stream` frames carry data
+  `{"key", "seq", "chunk"}` (`seq` numbers frames per key from 1 for
+  the session's life, `chunk` the coalesced delta); protocol-1/2
+  sessions keep legacy `{"key", "seq", "chunk", "text"}` full-text
+  frames. Frames go out at most once per 50 ms window or 1,024
+  pending characters, with terminal events flushing immediately.
+  `stream_output` snapshots render the published buffer prefix with
+  its `stream_seq`; the frontend appends deltas only in exact
+  sequence and resyncs from the tree on any gap, unknown key or SSE
+  reconnect — text is never guessed. When the generator finishes,
+  the server re-renders and publishes `event: refresh` with
+  `{"key", "seq", "length"}` (terminal published watermark, not the
+  full text); the frontend re-fetches the tree over HTTP (the
+  simplest correct completion — ADR 0007). If the generator
+  **raises**, the server first publishes `event: error` with data
+  `{"key", "message", "seq", "length"}` (a generic message — the
+  traceback is logged server-side only) and the frontend shows it
   in the error banner, so a partial buffer is never silently mistaken
   for a finished stream; the session stays usable. Handlers may also be **coroutine functions**, awaited by
   the async dispatch; **async generator functions are rejected** with
   a clear dispatch error. `page.stream_output(key)` renders the
-  server-side buffer, so streamed text survives reconnects.
+  published server-side buffer prefix, so streamed text survives
+  reconnects.
 - **Loading state (Phase 4, frontend-only):** while a click/submit
   reply is outstanding, the clicked button is rendered disabled with
   `aria-busy` and a spinner, until any reply (tree, patch or error)
@@ -391,7 +402,7 @@ in sync with Python-side component state over a persistent connection.
    session state.
 5. The runtime re-runs the page builder and sends the **whole new tree**;
    the client replaces its rendered tree. **(Phase 4)** For
-   protocol-2 sessions the server first diffs the old and new trees
+   protocol-2/3 sessions the server first diffs the old and new trees
    and sends a patch instead whenever it is smaller (see
    "Communication"); the lifecycle is otherwise unchanged — builders
    still produce complete trees, and patching is purely a transport

@@ -4,7 +4,17 @@
  * input tree is not mutated.
  */
 import { describe, expect, it } from "vitest";
-import { applyPatch, applyStreamText, findNodeById } from "./patch";
+import {
+  applyPatch,
+  applyStreamFrame,
+  applyStreamText,
+  createStreamSyncState,
+  findNodeById,
+  isStreamDesynced,
+  noteStreamTerminal,
+  parseStreamFrame,
+  reconcileStreamTree,
+} from "./patch";
 import type { PatchOp, UINode, UITree } from "./types";
 
 const baseTree: UITree = {
@@ -414,5 +424,226 @@ describe("equivalence with the clone-based implementation", () => {
       expect(applyPatch(tree, ops)).toEqual(applyPatchReference(tree, ops));
       expect(tree).toEqual(snapshot);
     }
+  });
+});
+
+describe("sequenced stream deltas (M2b step 2)", () => {
+  const streamTree = (text: string, seq?: number): UITree => ({
+    type: "page",
+    children: [
+      {
+        type: "stream_output",
+        id: "el-0",
+        props: {
+          stream_key: "answer",
+          text,
+          ...(seq === undefined ? {} : { stream_seq: seq }),
+        },
+      },
+    ],
+  });
+  const textOf = (tree: UITree) => findNodeById(tree, "el-0")?.props.text;
+
+  it("applies deltas in order and ignores duplicates", () => {
+    const state = createStreamSyncState();
+    let tree = streamTree("initial", 0);
+    let result = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 1, chunk: " one" },
+      state,
+    );
+    expect(result.action).toBe("applied");
+    tree = result.tree;
+    expect(textOf(tree)).toBe("initial one");
+    result = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 1, chunk: " one" },
+      state,
+    );
+    expect(result.action).toBe("ignored");
+    expect(result.tree).toBe(tree);
+    result = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 2, chunk: " two" },
+      state,
+    );
+    expect(textOf(result.tree)).toBe("initial one two");
+    expect(findNodeById(result.tree, "el-0")?.props.stream_seq).toBe(2);
+  });
+
+  it("never appends across a gap; snapshot resync recovers", () => {
+    const state = createStreamSyncState();
+    const tree = streamTree("initial", 0);
+    const gap = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 2, chunk: " two" },
+      state,
+    );
+    expect(gap.action).toBe("resync");
+    expect(gap.tree).toBe(tree);
+    expect(isStreamDesynced(state, "answer")).toBe(true);
+    // The authoritative snapshot proves recovery at seq 2.
+    const recovered = reconcileStreamTree(
+      tree,
+      streamTree("initial one two", 2),
+      state,
+    );
+    expect(textOf(recovered)).toBe("initial one two");
+    expect(isStreamDesynced(state, "answer")).toBe(false);
+    const next = applyStreamFrame(
+      recovered,
+      { key: "answer", seq: 3, chunk: " three" },
+      state,
+    );
+    expect(next.action).toBe("applied");
+    expect(textOf(next.tree)).toBe("initial one two three");
+  });
+
+  it("unknown key resyncs once, then ignores until a snapshot reveals it", () => {
+    const state = createStreamSyncState();
+    const tree: UITree = { type: "page", children: [] };
+    const first = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 1, chunk: "one" },
+      state,
+    );
+    expect(first.action).toBe("resync");
+    const second = applyStreamFrame(
+      tree,
+      { key: "answer", seq: 2, chunk: " two" },
+      state,
+    );
+    expect(second.action).toBe("ignored");
+    // Snapshot still has no such node: stay quiet, no fetch storm.
+    reconcileStreamTree(tree, tree, state);
+    expect(
+      applyStreamFrame(tree, { key: "answer", seq: 3, chunk: " three" }, state)
+        .action,
+    ).toBe("ignored");
+    // Snapshot reveals the node at seq 3: deltas continue from there.
+    const revealed = reconcileStreamTree(
+      tree,
+      streamTree("one two three", 3),
+      state,
+    );
+    const next = applyStreamFrame(
+      revealed,
+      { key: "answer", seq: 4, chunk: " four" },
+      state,
+    );
+    expect(next.action).toBe("applied");
+    expect(textOf(next.tree)).toBe("one two three four");
+  });
+
+  it("legacy full-text frames set text; sequenced legacy sets the baseline", () => {
+    const state = createStreamSyncState();
+    // Old-server frame: no seq at all.
+    const legacy = parseStreamFrame({
+      key: "answer",
+      chunk: "x",
+      text: "full",
+    });
+    expect(legacy).toEqual({ key: "answer", chunk: "x", text: "full" });
+    const applied = applyStreamFrame(streamTree("", 0), legacy!, state);
+    expect(applied.action).toBe("applied");
+    expect(textOf(applied.tree)).toBe("full");
+    expect(
+      findNodeById(applied.tree, "el-0")?.props.stream_seq,
+    ).toBeUndefined();
+    // A delta after legacy mode is not guessed at.
+    expect(
+      applyStreamFrame(
+        applied.tree,
+        { key: "answer", seq: 1, chunk: " more" },
+        state,
+      ).action,
+    ).toBe("ignored");
+
+    // New-server legacy frame (protocol 1/2): seq included, so a
+    // later delta continues exactly.
+    const state2 = createStreamSyncState();
+    const sequenced = applyStreamFrame(
+      streamTree("initial", 0),
+      { key: "answer", seq: 1, chunk: " one", text: "initial one" },
+      state2,
+    );
+    expect(sequenced.action).toBe("applied");
+    const delta = applyStreamFrame(
+      sequenced.tree,
+      { key: "answer", seq: 2, chunk: " two" },
+      state2,
+    );
+    expect(delta.action).toBe("applied");
+    expect(textOf(delta.tree)).toBe("initial one two");
+    // Stale legacy frame older than the baseline is ignored.
+    expect(
+      applyStreamFrame(
+        delta.tree,
+        { key: "answer", seq: 1, chunk: " one", text: "initial one" },
+        state2,
+      ).action,
+    ).toBe("ignored");
+  });
+
+  it("snapshot reconciliation never regresses locally applied deltas", () => {
+    const state = createStreamSyncState();
+    const local = streamTree("initial one", 1);
+    // Snapshot rendered before seq 1 flushed: keep local text/seq.
+    const merged = reconcileStreamTree(local, streamTree("initial", 0), state);
+    expect(textOf(merged)).toBe("initial one");
+    expect(findNodeById(merged, "el-0")?.props.stream_seq).toBe(1);
+    // Snapshot ahead of local: authoritative.
+    const ahead = reconcileStreamTree(
+      local,
+      streamTree("initial one two", 2),
+      state,
+    );
+    expect(textOf(ahead)).toBe("initial one two");
+  });
+
+  it("duplicate stream_output nodes for one key stay in sync", () => {
+    const state = createStreamSyncState();
+    const tree: UITree = {
+      type: "page",
+      children: [
+        {
+          type: "stream_output",
+          id: "el-0",
+          props: { stream_key: "a", text: "x", stream_seq: 1 },
+        },
+        {
+          type: "stream_output",
+          id: "el-1",
+          props: { stream_key: "a", text: "x", stream_seq: 1 },
+        },
+      ],
+    };
+    const result = applyStreamFrame(
+      tree,
+      { key: "a", seq: 2, chunk: "y" },
+      state,
+    );
+    expect(result.action).toBe("applied");
+    expect(findNodeById(result.tree, "el-0")?.props.text).toBe("xy");
+    expect(findNodeById(result.tree, "el-1")?.props.text).toBe("xy");
+  });
+
+  it("malformed frames parse to null; terminal metadata detects lag", () => {
+    expect(parseStreamFrame(null)).toBeNull();
+    expect(parseStreamFrame({ key: "a" })).toBeNull();
+    expect(parseStreamFrame({ key: "a", seq: 0, chunk: "x" })).toBeNull();
+    expect(parseStreamFrame({ key: "a", seq: 1.5, chunk: "x" })).toBeNull();
+    expect(parseStreamFrame({ key: "a", seq: 1, chunk: "x" })).toEqual({
+      key: "a",
+      seq: 1,
+      chunk: "x",
+    });
+    const state = createStreamSyncState();
+    const tree = streamTree("hello", 2);
+    expect(noteStreamTerminal(tree, state, "answer", 2, 5)).toBe(false);
+    expect(noteStreamTerminal(tree, state, "answer", 3, 11)).toBe(true);
+    expect(isStreamDesynced(state, "answer")).toBe(true);
+    const state2 = createStreamSyncState();
+    expect(noteStreamTerminal(tree, state2, "answer", 2, 99)).toBe(true);
   });
 });

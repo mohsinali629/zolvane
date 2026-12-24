@@ -13,6 +13,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 # An event handler is a zero-argument callable registered for one element in
@@ -61,6 +62,95 @@ class UploadedFile:
         )
 
 
+class StreamBatcher:
+    """Accumulates stream chunks until a flush bound is hit (M2b).
+
+    Pure accumulation/timing logic with the clock injected by the
+    caller (``now`` is a monotonic timestamp), so the batching rules
+    are unit-testable with a fake clock. The caller owns publishing:
+    :meth:`add` reports when the size bound is hit, :meth:`timeout`
+    says how long the caller may wait for the next chunk before the
+    window expires, and :meth:`take` drains the pending text.
+    """
+
+    def __init__(self, window_seconds: float, max_chars: int) -> None:
+        self._window_seconds = window_seconds
+        self._max_chars = max_chars
+        self._parts: list[str] = []
+        self._chars = 0
+        self._deadline: float | None = None
+
+    @property
+    def pending(self) -> bool:
+        return bool(self._parts)
+
+    @property
+    def pending_chars(self) -> int:
+        return self._chars
+
+    def add(self, chunk: str, now: float) -> bool:
+        """Buffer ``chunk``; return True when it must flush now.
+
+        The window starts at the first pending chunk and is not
+        extended by later ones. Empty chunks still count as pending
+        (a stream of empty yields publishes one coalesced frame, as
+        it previously published one frame per yield).
+        """
+        if not self._parts:
+            self._deadline = now + self._window_seconds
+        self._parts.append(chunk)
+        self._chars += len(chunk)
+        return self._chars >= self._max_chars
+
+    def timeout(self, now: float) -> float | None:
+        """Seconds until the window expires, or None if not pending."""
+        if self._deadline is None:
+            return None
+        return max(0.0, self._deadline - now)
+
+    def take(self) -> str | None:
+        """Drain the pending chunks as one string (None if empty)."""
+        if not self._parts:
+            return None
+        text = "".join(self._parts)
+        self._parts = []
+        self._chars = 0
+        self._deadline = None
+        return text
+
+    def clear(self) -> None:
+        """Drop pending chunks without publishing them."""
+        self._parts = []
+        self._chars = 0
+        self._deadline = None
+
+
+@dataclass
+class StreamState:
+    """Sequencing/batching state for one stream key (M2b step 2).
+
+    ``seq`` is the sequence number of the most recently *published*
+    frame for the key (0 before any frame; the first frame is 1 and
+    numbers increase monotonically for the session's life, across
+    generator runs). ``published_length`` is the length of the
+    buffer prefix those frames account for: a tree snapshot renders
+    exactly that prefix with ``seq``, so a client can tell whether
+    the next delta continues its text. Chunks appended to the buffer
+    but still sitting in ``batcher`` are deliberately excluded from
+    snapshots until their frame flushes (at most one batch window).
+    One batcher per key — shared by concurrent generator runs into
+    the same key — keeps every frame's chunk a contiguous segment
+    of the buffer in publish order.
+    """
+
+    seq: int = 0
+    published_length: int = 0
+    # Created by the server's stream consumer with its batching
+    # bounds on first use; None until a generator first streams.
+    batcher: StreamBatcher | None = None
+    timer: asyncio.Task[None] | None = None
+
+
 class Session:
     """Everything the framework knows about one browser session."""
 
@@ -99,13 +189,18 @@ class Session:
         self.elements: dict[str, str] = {}
         # Wire protocol negotiated at session creation (Phase 4): 1 =
         # full-tree replies, 2 = patch replies when smaller (see
-        # zolvane.differ). Protocol 1 is the default and the frozen v1
-        # behaviour.
+        # zolvane.differ), 3 = protocol 2 plus sequenced stream delta
+        # frames (M2b step 2; see zolvane.server). Protocol 1 is the
+        # default and the frozen v1 behaviour.
         self.protocol: int = 1
         # Stream key -> accumulated streamed text (Phase 4). Buffers live
         # server-side so a stream_output element shows the full text in
         # every render and after a reconnect.
         self.streams: dict[str, str] = {}
+        # Stream key -> sequencing/batching state (M2b step 2). Kept
+        # beside the buffers so snapshots can report the published
+        # prefix and its sequence number (see StreamState).
+        self.stream_states: dict[str, StreamState] = {}
         # File-upload element id -> the uploaded file (Phase 4). Bytes
         # are held in session memory (never persisted by the framework)
         # and dropped with the session.
@@ -164,6 +259,41 @@ class Session:
         now = time.monotonic()
         self.created_at = now
         self.last_seen = now
+
+    def stream_state(self, key: str, initial_text: str = "") -> StreamState:
+        """Return the sequencing state for ``key``, creating it if needed.
+
+        A newly seen key's buffer is initialised to ``initial_text``
+        and that text counts as already published at seq 0 — it is
+        part of the first snapshot a client sees, before any delta.
+        """
+        state = self.stream_states.get(key)
+        if state is None:
+            buffer = self.streams.setdefault(key, initial_text)
+            state = StreamState(published_length=len(buffer))
+            self.stream_states[key] = state
+        elif key not in self.streams:
+            self.streams[key] = initial_text
+            state.published_length = len(initial_text)
+        return state
+
+    def stream_snapshot(self, key: str, initial_text: str = "") -> tuple[str, str, int]:
+        """Return ``(buffer, published_text, seq)`` for ``key``.
+
+        ``published_text`` is the buffer prefix accounted for by
+        frames up to ``seq`` — what a tree snapshot renders. Pending
+        batched chunks are excluded until they flush. If the buffer
+        was changed outside the streaming machinery while nothing is
+        pending (tests and tools do this), the whole buffer counts
+        as published; the seq is unchanged, so clients adopt the
+        snapshot text as authoritative for that seq.
+        """
+        state = self.stream_state(key, initial_text)
+        buffer = self.streams.get(key, "")
+        pending = state.batcher is not None and state.batcher.pending
+        if not pending or state.published_length > len(buffer):
+            state.published_length = len(buffer)
+        return buffer, buffer[: state.published_length], state.seq
 
     def touch(self) -> None:
         """Mark the session as active (resets the idle-expiry clock)."""

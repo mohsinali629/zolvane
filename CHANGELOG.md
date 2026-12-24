@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Sequenced stream delta frames (M2b step 2, protocol 3):** SSE
+  `stream` frames for protocol-3 sessions are now
+  `{key, seq, chunk}` deltas instead of carrying the full
+  accumulated `text`; `seq` numbers frames per stream key from 1
+  for the session's life, and tree snapshots render the published
+  prefix with its `stream_seq`. The frontend appends deltas only
+  in exact sequence — duplicates are ignored, gaps/unknown keys
+  resync from the tree (which now re-renders authoritatively), and
+  SSE reconnects resync — so text is never guessed. Terminal
+  `refresh`/`error` events carry `{key, seq, length}` metadata
+  instead of full text. Protocol-1/2 sessions keep legacy full-text
+  frames (with `seq` added), and the frontend falls back to
+  protocol 2 against an older server. Measured
+  (`benchmarks/cost_fixtures.py`, 1,000 × 4 B chunks): slow
+  producer 2,068,000 B → **65,893 B**; rapid batched + delta
+  **4,240 B in 4 frames**. Decision record:
+  `docs/DECISIONS/0012`. No public Python API change.
 - **Stream chunks are batched server-side (M2b step 1):** SSE
   `stream` frames are coalesced — one frame per 50 ms window or
   1,024 pending characters, whichever first — instead of one frame

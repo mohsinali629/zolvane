@@ -143,7 +143,8 @@ Zolvane's model is deliberately simple:
 So you never manipulate the UI directly: you change state (or input
 values), and the next render reflects it. The builder always produces
 a complete tree. On the wire, sessions that opt in to *protocol 2*
-(see below) may receive a small **patch** instead of the whole tree;
+(see below) may receive a small **patch** instead of the whole tree
+(protocol 3 adds sequenced stream deltas, below);
 the builder model is identical either way — patching is a transport
 optimisation, not a different way of writing apps.
 
@@ -419,11 +420,13 @@ blocks the event loop); each chunk is appended to a **server-side
 buffer** for the stream key and published over SSE in coalesced
 batches (one frame per 50 ms or 1,024 pending characters, whichever
 first; the final text always flushes immediately when the generator
-finishes or fails), so the full text is part of every render and
-survives reconnects. When the generator
-finishes, the page re-renders. If it raises, an error event is
-published and shown in the page's error banner — a partial buffer
-never silently looks like a finished stream. One exception: a
+finishes or fails). Frames are sequenced deltas (protocol 3): the
+browser appends them in order, and if one is ever missed — a dropped
+connection, a late join — it resyncs from the server-side buffer
+instead of guessing, so the full text survives reconnects. When the
+generator finishes, the page re-renders. If it raises, an error
+event is published and shown in the page's error banner — a partial
+buffer never silently looks like a finished stream. One exception: a
 subscriber dropped for falling behind (its SSE queue filled up)
 also misses a stream's terminal error event, and on reconnect it
 re-syncs to the partial buffer without the error banner. Note the current

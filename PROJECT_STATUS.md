@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M2b step 1 stream batching built and verified locally, independent review pending; M2a closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M2b step 2 sequenced stream deltas built and verified locally, independent review pending; M2b step 1 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -963,7 +963,33 @@ test-suite and a coverage-pragma comment only).
   tests: fake-clock batcher rules, consumer threshold/error/cap/
   window/cancel, integration coalescing + failing-stream order;
   three pre-existing tests updated where they encoded
-  one-frame-per-chunk). Independent review pending.
+  one-frame-per-chunk). Independent review PASS; step 1 closed.
+
+- **M2b step 2 — sequenced stream deltas (2026-12-25):** protocol 3
+  negotiates `{key, seq, chunk}` delta frames (seq per key from 1,
+  monotonic for the session's life, one shared batcher/sequence per
+  key so concurrent runs stay contiguous); snapshots render the
+  published prefix + `stream_seq` (pending chunks excluded for at
+  most one batch window); frontend appends only in exact sequence,
+  ignores duplicates, resyncs from the re-rendered tree on
+  gap/unknown/reconnect, and reconciles snapshots so they cannot
+  regress applied deltas. Terminal `refresh`/`error` carry
+  `{key, seq, length}`, not full text or a hash (ADR 0012).
+  Protocol-1/2 sessions keep legacy full-text frames; frontend
+  falls back to protocol 2 on an older server. Measured
+  (`benchmarks/cost_fixtures.py`, 1,000 × 4 B): slow producer
+  2,068,000 B → **65,893 B**; rapid batched + delta **4,240 B in
+  4 frames**; legacy batched rapid now 14,432 B (`seq` added).
+  Suite: pytest **333 passed, 7 skipped** (325 + 8 new: delta seq/
+  batching interaction, terminal/error/cap metadata, snapshot
+  pending exclusion, concurrent same-key, resync re-render);
+  vitest **86 passed** (77 + 9: gap/duplicate/unknown/legacy/
+  reconciliation state machine + app-shell SSE resync/fallback);
+  ruff/format/mypy strict/tsc/eslint clean; frontend build OK
+  (JS gzip 78.67 kB). No browser check run locally — independent
+  Chromium review pending. Bounded mixed-version case: an older
+  frontend restoring a protocol-3 session blanks the stream region
+  until the terminal refresh (ADR 0012).
 
 ## Test status
 

@@ -107,28 +107,33 @@ id, still linear in tree size; the copy itself is now proportional
 to the changed paths. Reproduce: `node benchmarks/patch_apply_bench.ts`
 (prints before and after for both tree sizes).
 
-## Stream frame cost (M2b step 1, 2026-12-25)
+## Stream frame cost (M2b, 2026-12-25)
 
-Every SSE `stream` frame carries `{key, chunk, text}` with `text`
-the full accumulated buffer, so one frame per yielded chunk makes
+Legacy SSE `stream` frames carried `{key, chunk, text}` with `text`
+the full accumulated buffer, so one frame per yielded chunk made
 wire cost quadratic in stream length: the M0-lite fixture measured
 **2,068,000 B** of frames for 1,000 4-byte chunks (4,000 B final
 text). M2b step 1 coalesces chunks server-side — one frame per
 50 ms window (fixed from the first pending chunk, ~20 frames/s per
 stream) or 1,024 pending characters, whichever first; terminal
-events flush immediately. Same fixture, simulated offline in the
-exact wire format (`benchmarks/cost_fixtures.py`, deterministic):
+events flush immediately. M2b step 2 (ADR 0012) adds sequenced
+delta frames `{key, seq, chunk}` for protocol-3 sessions, removing
+the accumulated `text` entirely; snapshots carry the published
+prefix + `stream_seq`, and gaps resync from the tree. Same fixture,
+simulated offline in the exact wire formats
+(`benchmarks/cost_fixtures.py`, deterministic):
 
 | Producer | Frames | Wire bytes |
 | --- | --- | --- |
-| Pre-M2b, one frame per chunk | 1,000 | 2,068,000 B |
-| M2b batched, rapid producer | 4 | 14,392 B (0.70%) |
-| M2b batched, slower than the window | 1,000 | 2,068,000 B |
+| Pre-M2b legacy, one frame per chunk | 1,000 | 2,068,000 B |
+| Batched legacy, rapid producer | 4 | 14,432 B (0.70%) |
+| Batched legacy, slower than the window | 1,000 | 2,068,000 B |
+| Delta, slower than the window | 1,000 | 65,893 B (3.2%) |
+| Batched + delta, rapid producer | 4 | 4,240 B (0.21%) |
 
-The slow-producer row is the honest limit of batching: chunks
-spaced beyond 50 ms flush individually, and each frame still
-carries the accumulated `text`. Removing that cost needs sequenced
-delta frames (M2b step 2, not yet done); the fixture's delta model
-for the same stream is 65,893 B at one frame per chunk. Added
+The slow-producer delta row is the step-2 win: chunks spaced beyond
+50 ms still flush individually, but each frame now carries only its
+chunk, so cost is linear in stream length. (Batched legacy rapid
+was 14,392 B at step 1; legacy frames now also carry `seq`.) Added
 latency for a slow stream is at most one 50 ms window. Reproduce:
 `python benchmarks/cost_fixtures.py`.

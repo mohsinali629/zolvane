@@ -4,8 +4,9 @@ Wire protocol (Phase 2, as built):
 
 * ``POST /api/sessions`` with JSON body ``{"path": "/"}`` creates a session,
   runs the page builder, and replies ``{"session_id": ..., "tree": ...}``.
-* ``GET /api/sessions/{session_id}/tree`` returns the session's current
-  tree (used by the frontend to restore state after a reconnect).
+* ``GET /api/sessions/{session_id}/tree`` re-renders and returns the
+  session's current tree (used by the frontend to restore state after
+  a reconnect and to resync streamed text after a sequence gap).
 * ``WebSocket /ws/{session_id}`` accepts event messages of the form
   ``{"type": "event", "element_id": "el-2", "event": "click"}`` or
   ``{"type": "event", "element_id": "el-3", "event": "change",
@@ -41,6 +42,8 @@ Phase 4 additions:
   (:mod:`zolvane.differ`) produces ops whose JSON encoding is smaller
   than the full-tree reply; otherwise the reply is the usual tree
   message. Session creation itself always returns the full tree.
+  **Protocol 3** (M2b step 2, ADR 0012) is protocol 2 plus sequenced
+  stream delta frames (below); older clients never receive them.
 * **Forms.** A ``submit`` event targets a form's submit button and
   carries ``"values"``: a map of input element id -> current string
   value, collected by the frontend from the form subtree. The server
@@ -61,20 +64,27 @@ Phase 4 additions:
   large parts to a temp file while parsing), and the client then
   sends the usual ``change`` event for the element.
 * **Streaming.** ``GET /api/sessions/{session_id}/events`` is an SSE
-  channel (``text/event-stream``): ``stream`` events carry
-  ``{"key", "chunk", "text"}`` for generator handlers running with
-  ``stream_into=`` (chunks coalesced server-side, M2b: one frame per
-  50 ms window or 1,024 pending characters, terminal events flush
-  immediately; ``chunk`` is the delta since the previous frame and
-  ``text`` the full accumulated buffer), and a ``refresh`` event
-  tells the client to re-fetch the tree when a stream finishes. If
-  a generator *raises*,
-  an ``error`` event (``{"key", "message"}``, generic message, no
-  traceback) is published before the ``refresh`` so the failure is
-  visible rather than the partial buffer looking final. Handlers may
-  be sync, coroutine functions (awaited), or sync generator functions
-  (run in a worker thread, chunks published in coalesced batches).
-  Async generator handlers are rejected with a clear dispatch error.
+  channel (``text/event-stream``) for generator handlers running with
+  ``stream_into=``. Chunks are coalesced server-side (M2b: one frame
+  per 50 ms window or 1,024 pending characters, terminal events flush
+  immediately). Protocol-3 ``stream`` events carry sequenced deltas
+  ``{"key", "seq", "chunk"}`` — ``seq`` numbers frames per stream key
+  from 1 for the session's life, and tree snapshots render the
+  published buffer prefix with its ``stream_seq`` so the client can
+  apply deltas in order and resync from the tree on any gap.
+  Protocol-1/2 sessions keep the legacy ``{"key", "seq", "chunk",
+  "text"}`` frame with the full published text. A ``refresh`` event
+  (``{"key", "seq", "length"}`` — the terminal published sequence and
+  text length, deliberately not the full text: the tree re-fetch it
+  triggers is the authoritative resync) tells the client to re-fetch
+  the tree when a stream finishes. If a generator *raises*, an
+  ``error`` event (``{"key", "message", "seq", "length"}``, generic
+  message, no traceback) is published before the ``refresh`` so the
+  failure is visible rather than the partial buffer looking final.
+  Handlers may be sync, coroutine functions (awaited), or sync
+  generator functions (run in a worker thread, chunks published in
+  coalesced batches). Async generator handlers are rejected with a
+  clear dispatch error.
 
 There is no ``eval``/``exec`` of client data anywhere: incoming messages
 are parsed as JSON and validated field by field before dispatch.
@@ -176,7 +186,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from zolvane._log_redaction import install_log_redaction, session_correlation_id
 from zolvane.app import App
 from zolvane.differ import diff_trees
-from zolvane.session import Session, SessionStore
+from zolvane.session import Session, SessionStore, StreamBatcher
 from zolvane.session import UploadedFile as StoredUpload
 
 logger = logging.getLogger("zolvane.server")
@@ -219,27 +229,32 @@ _MAX_QUEUED_SSE_EVENTS = 1000
 _MAX_PENDING_STREAM_ITEMS = 1000
 _MAX_WEBSOCKET_MESSAGE_BYTES = 1_048_576
 
-# M2b stream batching (step 1 of 2; sequenced delta frames are a
-# separate later change). A generator that yields rapidly used to
-# publish one SSE ``stream`` frame per chunk, and every frame carries
-# the full accumulated ``text`` — so 1,000 4-byte chunks cost
-# 2,068,000 B on the wire (M0-lite fixture,
-# ``benchmarks/cost_fixtures.py``). Chunks are now coalesced
-# server-side and published as one frame when either bound is hit:
+# M2b stream batching + sequenced deltas. A generator that yields
+# rapidly used to publish one SSE ``stream`` frame per chunk, and
+# every frame carried the full accumulated ``text`` — so 1,000
+# 4-byte chunks cost 2,068,000 B on the wire (M0-lite fixture,
+# ``benchmarks/cost_fixtures.py``), and a producer slower than the
+# batch window still paid that quadratic cost. Two steps fix it:
 #
-# * ``_STREAM_BATCH_WINDOW_SECONDS`` — at most ~20 stream frames per
-#   second per stream. 50 ms is far below the interval at which a
-#   reader can perceive text arriving (and below typical token
-#   intervals), so the added latency for a slow stream — at most one
-#   window — is negligible, while a fast producer's frames collapse
-#   by orders of magnitude. The window is fixed from the first
-#   pending chunk, never extended by later chunks, so a continuous
-#   fast stream still flushes every window.
-# * ``_STREAM_BATCH_MAX_CHARS`` — pending characters per frame. A
-#   burst of large chunks flushes as soon as this many characters are
-#   pending instead of waiting out the window, bounding the ``chunk``
-#   field of one frame (the accumulated ``text`` field still grows
-#   with the buffer until delta frames land in M2b step 2).
+# * Step 1 (batching): chunks are coalesced server-side and
+#   published as one frame when either bound is hit —
+#   ``_STREAM_BATCH_WINDOW_SECONDS`` (at most ~20 frames/s/stream;
+#   50 ms is below perceptible text-arrival intervals, and the
+#   window is fixed from the first pending chunk, never extended,
+#   so a continuous fast stream still flushes every window) or
+#   ``_STREAM_BATCH_MAX_CHARS`` pending characters (a burst of
+#   large chunks flushes on size instead of waiting).
+# * Step 2 (sequenced deltas, ADR 0012): protocol-3 sessions get
+#   ``{"key", "seq", "chunk"}`` frames — ``chunk`` is the coalesced
+#   delta, ``seq`` numbers frames per stream key from 1,
+#   monotonically for the session's life. Tree snapshots render the
+#   published buffer prefix with its ``stream_seq``, so the client
+#   applies a delta only when it continues its text exactly, and
+#   resyncs from the tree on any gap. Protocol-1/2 sessions keep
+#   the legacy ``{"key", "seq", "chunk", "text"}`` frame (full
+#   published text; older frontends ignore the extra ``seq``), so a
+#   cached older frontend against this server degrades to the old
+#   behaviour instead of blanking.
 #
 # Terminal items (done, generator error, buffer cap, cancellation)
 # always flush pending text first, immediately — batching never
@@ -248,63 +263,83 @@ _MAX_WEBSOCKET_MESSAGE_BYTES = 1_048_576
 _STREAM_BATCH_WINDOW_SECONDS = 0.05
 _STREAM_BATCH_MAX_CHARS = 1024
 
-
-class _StreamBatcher:
-    """Accumulates stream chunks until a flush bound is hit (M2b).
-
-    Pure accumulation/timing logic with the clock injected by the
-    caller (``now`` is a monotonic timestamp), so the batching rules
-    are unit-testable with a fake clock. The caller owns publishing:
-    :meth:`add` reports when the size bound is hit, :meth:`timeout`
-    says how long the caller may wait for the next chunk before the
-    window expires, and :meth:`take` drains the pending text.
-    """
-
-    def __init__(self, window_seconds: float, max_chars: int) -> None:
-        self._window_seconds = window_seconds
-        self._max_chars = max_chars
-        self._parts: list[str] = []
-        self._chars = 0
-        self._deadline: float | None = None
-
-    @property
-    def pending(self) -> bool:
-        return bool(self._parts)
-
-    def add(self, chunk: str, now: float) -> bool:
-        """Buffer ``chunk``; return True when it must flush now.
-
-        The window starts at the first pending chunk and is not
-        extended by later ones. Empty chunks still count as pending
-        (a stream of empty yields publishes one coalesced frame, as
-        it previously published one frame per yield).
-        """
-        if not self._parts:
-            self._deadline = now + self._window_seconds
-        self._parts.append(chunk)
-        self._chars += len(chunk)
-        return self._chars >= self._max_chars
-
-    def timeout(self, now: float) -> float | None:
-        """Seconds until the window expires, or None if not pending."""
-        if self._deadline is None:
-            return None
-        return max(0.0, self._deadline - now)
-
-    def take(self) -> str | None:
-        """Drain the pending chunks as one string (None if empty)."""
-        if not self._parts:
-            return None
-        text = "".join(self._parts)
-        self._parts = []
-        self._chars = 0
-        self._deadline = None
-        return text
-
+# Backwards-compatible alias: the batcher lives in zolvane.session
+# now (its state is per-session, per-key), but tests and benchmarks
+# import it from here.
+_StreamBatcher = StreamBatcher
 
 # The publish callback ``create_app`` builds for SSE subscribers:
 # (session, event name, data) -> None. It never blocks.
 _Publish = Callable[[Session, str, dict[str, Any]], None]
+
+
+def _flush_stream(session: Session, stream_key: str, publish: _Publish) -> bool:
+    """Publish one batched stream frame for ``stream_key``, if pending.
+
+    Assigns the next sequence number and advances the published
+    watermark *before* publishing, so a tree snapshot taken after
+    this call accounts for the frame even if a subscriber misses
+    it — the client's gap detection then resyncs from the snapshot
+    instead of silently losing text. Returns True when a frame was
+    published. Synchronous and await-free: on the event loop it is
+    atomic with respect to chunk appends, which is what keeps every
+    frame's chunk a contiguous buffer segment.
+    """
+    state = session.stream_state(stream_key)
+    if state.timer is not None:
+        timer, state.timer = state.timer, None
+        # A timer flushing itself must not cancel itself.
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if timer is not current:
+            timer.cancel()
+    if state.batcher is None:
+        return False
+    chunk = state.batcher.take()
+    if chunk is None:
+        return False
+    state.seq += 1
+    state.published_length += len(chunk)
+    if session.protocol >= 3:
+        frame: dict[str, Any] = {"key": stream_key, "seq": state.seq, "chunk": chunk}
+    else:
+        # Legacy frame for protocol-1/2 sessions (older frontends):
+        # full published text, as before delta frames existed.
+        frame = {
+            "key": stream_key,
+            "seq": state.seq,
+            "chunk": chunk,
+            "text": session.streams.get(stream_key, "")[: state.published_length],
+        }
+    publish(session, "stream", frame)
+    return True
+
+
+def _schedule_stream_flush(
+    session: Session, stream_key: str, publish: _Publish, delay: float
+) -> None:
+    """Arm the batch-window timer for ``stream_key`` (once per batch)."""
+    state = session.stream_state(stream_key)
+    if state.timer is not None:
+        return
+
+    async def flush_after_window() -> None:
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        state.timer = None
+        try:
+            _flush_stream(session, stream_key, publish)
+        except Exception:
+            logger.exception(
+                "stream batch flush failed for session %s",
+                session_correlation_id(session.id),
+            )
+
+    state.timer = asyncio.ensure_future(flush_after_window())
 
 
 async def _consume_stream_chunks(
@@ -320,13 +355,16 @@ async def _consume_stream_chunks(
 ) -> tuple[str | None, bool]:
     """Drain one stream's producer queue, publishing batched frames.
 
-    Each chunk is appended to the session's stream buffer as soon as
-    it arrives — renders and reconnects always see the full text so
-    far — but the SSE ``stream`` frame is published only when the
-    batcher flushes (window, size bound, or a terminal item). A
-    frame's ``chunk`` is the coalesced delta since the previous
-    frame and its ``text`` is the accumulated buffer, exactly the
-    pre-batching wire format with fewer, larger frames.
+    Each chunk is appended to the session's stream buffer as soon
+    as it arrives, and to the key's shared batcher (concurrent runs
+    into the same key share one batcher/sequence, so frames stay
+    contiguous buffer segments in publish order). The SSE
+    ``stream`` frame is published when the batcher flushes — the
+    window timer, the size bound, or a terminal item. Snapshots
+    render only the published prefix (see
+    :meth:`Session.stream_snapshot`), so a delta frame always
+    continues exactly the text a snapshot at the previous seq
+    showed.
 
     Returns ``(failure, producer_finished)``: ``failure`` is the
     user-visible error message when the stream ended abnormally
@@ -337,36 +375,33 @@ async def _consume_stream_chunks(
     already appended to the buffer. (A subscriber dropped for not
     reading can still miss the terminal ``error`` event — the
     pre-existing Phase 9 behaviour; batching reduces frame count, so
-    it makes that drop less likely, not more.)
+    it makes that drop less likely, not more, and the sequenced
+    frames plus the refresh resync recover the text.)
     """
     loop = asyncio.get_running_loop()
-    batcher = _StreamBatcher(window_seconds, max_batch_chars)
+    state = session.stream_state(stream_key)
+    if state.batcher is None:
+        state.batcher = StreamBatcher(window_seconds, max_batch_chars)
+    batcher = state.batcher
 
     def flush() -> None:
-        chunk = batcher.take()
-        if chunk is not None:
-            publish(
+        _flush_stream(session, stream_key, publish)
+
+    def add_pending(chunk: str) -> None:
+        if batcher.add(chunk, loop.time()):
+            flush()
+        elif state.timer is None:
+            remaining = batcher.timeout(loop.time())
+            _schedule_stream_flush(
                 session,
-                "stream",
-                {"key": stream_key, "chunk": chunk, "text": session.streams.get(stream_key, "")},
+                stream_key,
+                publish,
+                window_seconds if remaining is None else remaining,
             )
 
     try:
         while True:
-            timeout = batcher.timeout(loop.time())
-            if timeout is None:
-                kind, chunk = await queue.get()
-            else:
-                try:
-                    kind, chunk = await asyncio.wait_for(queue.get(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    # Window expired with text pending: publish it
-                    # and keep consuming. (asyncio.TimeoutError, not
-                    # the builtin — see the SSE keep-alive for why:
-                    # Python 3.10's wait_for raises the asyncio
-                    # class, unified with TimeoutError only in 3.11.)
-                    flush()
-                    continue
+            kind, chunk = await queue.get()
             if kind == "error":
                 flush()
                 return (
@@ -379,16 +414,23 @@ async def _consume_stream_chunks(
             # A chunk item leaves the queue: free its backpressure
             # slot so the producer may hand over one more (Phase 9).
             slots.release()
+            if not batcher.pending:
+                # Reconcile the watermark with any buffer change made
+                # outside the streaming machinery while idle, so the
+                # next delta continues the snapshot text exactly.
+                state.published_length = len(session.streams.get(stream_key, ""))
             previous = session.streams.get(stream_key, "")
             buffer = previous + chunk
             if len(buffer) > max_stream_chars:
                 buffer = buffer[:max_stream_chars]
                 session.streams[stream_key] = buffer
+                if state.published_length > len(buffer):
+                    state.published_length = len(buffer)
                 # Publish only the part of the chunk that survived
                 # truncation (coalesced with any pending chunks), so
-                # {key, chunk, text} stays consistent: chunk is
-                # always the delta that produced text.
-                batcher.add(buffer[len(previous) :], loop.time())
+                # the delta always produces the published text.
+                surviving = buffer[len(previous) :] if len(previous) <= len(buffer) else ""
+                add_pending(surviving)
                 flush()
                 return (
                     "The stream was stopped because it exceeded the maximum "
@@ -397,8 +439,7 @@ async def _consume_stream_chunks(
                     False,
                 )
             session.streams[stream_key] = buffer
-            if batcher.add(chunk, loop.time()):
-                flush()
+            add_pending(chunk)
     except asyncio.CancelledError:
         flush()
         raise
@@ -1244,8 +1285,29 @@ def create_app(
             # not a finished stream — and the session stays usable.
             # The `refresh` that follows still re-syncs the tree; the
             # frontend's error banner is not cleared by a refresh.
-            publish(session, "error", {"key": stream_key, "message": failure})
-        publish(session, "refresh", {})
+            state = session.stream_state(stream_key)
+            publish(
+                session,
+                "error",
+                {
+                    "key": stream_key,
+                    "message": failure,
+                    "seq": state.seq,
+                    "length": state.published_length,
+                },
+            )
+        # Terminal refresh carries the published sequence/length, not
+        # the full text or a hash (ADR 0012): the tree re-fetch it
+        # triggers is the authoritative resync, seq/length let the
+        # client tell whether that snapshot has caught up, and a
+        # hash would false-mismatch whenever a concurrent run into
+        # the same key appends before the fetch lands.
+        state = session.stream_state(stream_key)
+        publish(
+            session,
+            "refresh",
+            {"key": stream_key, "seq": state.seq, "length": state.published_length},
+        )
 
     def start_stream(session: Session, gen_fn: Callable[[], Any], stream_key: str) -> None:
         # Phase 6 concurrency cap: at most the app's
@@ -1314,11 +1376,11 @@ def create_app(
                 {"error": "'path' must be a string starting with '/'"}, status_code=400
             )
         protocol = payload.get("protocol", 1)
-        # Strictly the int 1 or 2: bools are ints in Python and 2.0
+        # Strictly the int 1, 2 or 3: bools are ints in Python and 2.0
         # equals 2, so both must be excluded explicitly — a float or
         # bool "protocol" is a client bug, not a negotiation.
-        if isinstance(protocol, bool) or not isinstance(protocol, int) or protocol not in (1, 2):
-            return JSONResponse({"error": "'protocol' must be 1 or 2"}, status_code=400)
+        if isinstance(protocol, bool) or not isinstance(protocol, int) or protocol not in (1, 2, 3):
+            return JSONResponse({"error": "'protocol' must be 1, 2 or 3"}, status_code=400)
         if zolvane_app.builder_for(path) is None:
             return JSONResponse({"error": f"no page registered for path {path!r}"}, status_code=404)
         # Session-creation cap (Phase 6): creation is unauthenticated,
@@ -1368,11 +1430,31 @@ def create_app(
         )
 
     async def get_tree(request: Request) -> Response:
+        """Return a freshly rendered tree for ``session``.
+
+        Re-rendering (serialised with dispatches on the session lock)
+        is what makes this endpoint an authoritative resync: the
+        snapshot carries the current published stream text/seq, not
+        whatever the last dispatch happened to render. The frontend
+        uses it on reconnect and after a stream sequence gap. If the
+        builder now raises, the last rendered tree is returned
+        instead of failing the restore outright.
+        """
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
-        session.touch()
-        return JSONResponse({"session_id": session.id, "tree": session.tree})
+        async with session.lock:
+            tree: dict[str, Any] | None
+            try:
+                tree = zolvane_app.render(session)
+            except Exception:
+                logger.exception(
+                    "error re-rendering tree for session %s",
+                    session_correlation_id(session.id),
+                )
+                tree = session.tree
+            session.touch()
+        return JSONResponse({"session_id": session.id, "tree": tree})
 
     async def upload_file(request: Request) -> Response:
         """Store one uploaded file in the session (Phase 4).
@@ -1544,9 +1626,10 @@ def create_app(
         """SSE channel for one session (Phase 4 streaming).
 
         Unknown sessions get a plain 404 *before* any streaming starts.
-        Subscribers receive ``stream`` events (``{"key", "chunk",
-        "text"}``) while a generator handler runs, and a ``refresh``
-        event when it finishes. A keep-alive comment is sent every
+        Subscribers receive ``stream`` events (protocol 3:
+        sequenced deltas ``{"key", "seq", "chunk"}``; protocol 1/2:
+        legacy ``{"key", "seq", "chunk", "text"}``) while a generator
+        handler runs, and a ``refresh`` event when it finishes. A keep-alive comment is sent every
         ~15 seconds of silence. Keep-alives deliberately do NOT touch
         the session (Phase 6): an idle SSE connection must not keep a
         session alive forever — expiry is driven by real activity

@@ -457,8 +457,10 @@ does not take). The region displays the session's accumulated
 buffer for the key (initialised to `text` the first time the key is
 seen). A generator button handler registered with `stream_into=key`
 appends chunks to the buffer; because the buffer is server-side
-session state, the full text is part of every render and survives
-reconnects. Returns the current buffer as a `str`.
+session state, the published text is part of every render (with its
+`stream_seq`, used by sequenced delta frames) and survives
+reconnects. Returns the current full buffer as a `str` (including
+chunks still in the batch window).
 
 ### Forms
 

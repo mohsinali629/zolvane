@@ -379,7 +379,7 @@ def test_stream_output_uses_session_buffer() -> None:
 
     session = make_session(app)
     node = find_type(session.tree, "stream_output")  # type: ignore[arg-type]
-    assert node["props"] == {"stream_key": "answer", "text": "initial"}
+    assert node["props"] == {"stream_key": "answer", "text": "initial", "stream_seq": 0}
     session.streams["answer"] = "initial plus more"
     tree = app.render(session)
     node = find_type(tree, "stream_output")

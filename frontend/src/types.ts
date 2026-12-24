@@ -57,3 +57,14 @@ export type ServerMessage =
 
 /** Sends one event message to the server (over the WebSocket). */
 export type SendEvent = (message: ClientEventMessage) => void;
+
+/**
+ * One SSE "stream" frame (M2b step 2, ADR 0012). Protocol-3 sessions
+ * receive sequenced deltas `{key, seq, chunk}` — `seq` numbers frames
+ * per stream key from 1 for the session's life. Protocol-1/2 sessions
+ * (and older servers) send the legacy full-text frame
+ * `{key, seq?, chunk?, text}` instead.
+ */
+export type StreamFrame =
+  | { key: string; seq: number; chunk: string; text?: undefined }
+  | { key: string; seq?: number; chunk?: string; text: string };

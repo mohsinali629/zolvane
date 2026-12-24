@@ -1071,14 +1071,21 @@ class Page:
         ``stream_into=key`` appends chunks to the buffer; subscribers
         of the session's SSE channel see the text live in coalesced
         batches (one frame per 50 ms or 1,024 pending characters),
-        and because the buffer is server-side session state, the full
-        text is part of every tree render — it survives reconnects.
-        Returns the current buffer.
+        and because the buffer is server-side session state, the
+        published text is part of every tree render — it survives
+        reconnects. The node also carries ``stream_seq``: the
+        sequence number of the last published stream frame the
+        rendered text accounts for (M2b step 2), which is how the
+        frontend applies sequenced delta frames and detects gaps.
+        Chunks still sitting in the batcher (at most one 50 ms
+        window) are not in the rendered text yet; their delta frame
+        follows immediately. Returns the current full buffer
+        (including any not-yet-published pending chunks).
         """
         if not isinstance(key, str) or not key:
             raise ValueError("stream_output key must be a non-empty string")
-        buffer = self._session.streams.setdefault(key, text)
-        props: dict[str, Any] = {"stream_key": key, "text": buffer}
+        buffer, published_text, seq = self._session.stream_snapshot(key, text)
+        props: dict[str, Any] = {"stream_key": key, "text": published_text, "stream_seq": seq}
         _style_props(props, classes, style)
         self._add_node("stream_output", props)
         return buffer

@@ -160,21 +160,22 @@ def test_protocol2_falls_back_to_tree_when_patch_is_not_smaller() -> None:
 
 def test_invalid_protocol_is_400() -> None:
     client = TestClient(create_app(make_counter_app()))
-    response = client.post("/api/sessions", json={"path": "/", "protocol": 3})
+    response = client.post("/api/sessions", json={"path": "/", "protocol": 4})
     assert response.status_code == 400
     response = client.post("/api/sessions", json={"path": "/", "protocol": "2"})
     assert response.status_code == 400
 
 
-def test_protocol_must_be_exactly_int_1_or_2() -> None:
+def test_protocol_must_be_exactly_int_1_2_or_3() -> None:
     """Review fix (nit): 2.0 equals 2 and True is an int subclass, but
-    neither is the int 1 or 2 — both must be rejected with 400."""
+    neither is the int 1, 2 or 3 — both must be rejected with 400."""
     client = TestClient(create_app(make_counter_app()))
     response = client.post("/api/sessions", json={"path": "/", "protocol": 2.0})
     assert response.status_code == 400
     response = client.post("/api/sessions", json={"path": "/", "protocol": True})
     assert response.status_code == 400
-    # The exact ints still work.
+    # The exact ints still work (3 = patch replies + stream deltas).
+    assert create_session(client, protocol=3)["session_id"]
     assert create_session(client, protocol=2)["session_id"]
     assert create_session(client, protocol=1)["session_id"]
 
