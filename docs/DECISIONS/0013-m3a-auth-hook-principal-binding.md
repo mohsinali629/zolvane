@@ -54,7 +54,13 @@ handling, or a login UI in this slice.
   session lookup on scoped endpoints, so an unauthenticated caller
   gets the same generic 403 for known and unknown ids; wrong
   principal is the identical 403 body. Nothing in any refusal
-  reveals which principal a session belongs to.
+  reveals which principal a session belongs to. One deliberate
+  trade-off: an *authenticated* caller can distinguish a known
+  session bound to another principal (403) from an unknown session
+  (404, which drives the frontend's recreate flow) — a session
+  existence oracle, not exploitable against 256-bit random ids,
+  and the identical-403 guarantee above holds for unauthenticated
+  callers. Found and accepted in independent review (2026-12-25).
 - **Fail closed.** Hook exceptions and invalid returns (`True`,
   non-strings, empty or >1,024-char strings — a principal is an
   identity, not a token/profile blob) refuse the request: 500 with
