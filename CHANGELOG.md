@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Project Inbox example** (`examples/project_inbox.py`): record
+  list/search/detail editor built on the public API only (47 logical
+  UI lines, no CSS/JS), with behaviour tests. Eleventh example.
+- **M0 baseline evidence** (`docs/next/M0-baseline.md`,
+  `benchmarks/cost_fixtures.py`, `benchmarks/log_exposure_check.py`):
+  measured patch costs (322 nodes: 140 B patch vs 25,530 B tree;
+  3,000 nodes: 141 B vs 241,911 B), measured stream cost (current
+  chunk+accumulated-text format: 2,068,000 B of SSE frames for
+  1,000×4 B chunks), synthetic-ID log-exposure check confirming
+  session ids appear in default uvicorn access logs, and a tabs
+  accessibility audit. No framework behaviour changes.
+
+### Fixed
+
+- **Docs truthfulness:** README/GUIDE now state plainly that
+  `0.1.0b1` is the version on TestPyPI today and `0.1.0b2` is
+  prepared but not yet published; GUIDE no longer claims the
+  session id never appears in a URL (it is sent in API/WebSocket/
+  SSE request paths and therefore lands in default access logs).
+
 ## [0.1.0b2] - 2026-12-12
 
 Release-credibility batch after the 12 December expert panel

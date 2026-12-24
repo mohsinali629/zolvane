@@ -24,7 +24,8 @@ builds see [TUTORIALS.md](TUTORIALS.md); for production see
 ## Installation
 
 Zolvane requires **Python 3.10 or newer** (3.10–3.14 are tested).
-It is in beta on TestPyPI — install it with:
+It is in beta on TestPyPI (`0.1.0b1` today; `0.1.0b2` is prepared
+but not yet published) — install it with:
 
 ```bash
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
@@ -174,10 +175,12 @@ def profile(page: ui.Page) -> None:
   after **30 minutes idle** and are gone when the process restarts.
   Persist anything that must survive in your own database or files.
 - A session id is a **bearer capability**: whoever holds it owns the
-  session. The id never appears in the URL — the frontend keeps it
-  in the browser's `sessionStorage` — but treat it like a credential
-  all the same: anyone who obtains it can take over the session.
-  See [THREAT_MODEL.md](THREAT_MODEL.md).
+  session. The frontend keeps it in the browser's `sessionStorage`,
+  so it does not appear in the page URL — but it is sent in API,
+  WebSocket and SSE request paths, which means default server access
+  logs will contain it. Treat logs as credential-bearing, and the id
+  itself like a credential: anyone who obtains it can take over the
+  session. See [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ### Inputs and the return-value model
 

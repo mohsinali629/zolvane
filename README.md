@@ -9,9 +9,10 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** beta, published on
-> [TestPyPI](https://test.pypi.org/project/zolvane/); the PyPI
-> release follows. Current version `0.1.0b2`. Runtime, components,
+> **Status:** beta. `0.1.0b1` is published on
+> [TestPyPI](https://test.pypi.org/project/zolvane/) today;
+> `0.1.0b2` is the current codebase version, prepared but not yet
+> published. The PyPI release follows. Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
 > [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
@@ -104,10 +105,10 @@ streaming chat app step by step.
 
 ## Examples
 
-Ten runnable apps live in [examples/](examples/README.md): a counter
+Eleven runnable apps live in [examples/](examples/README.md): a counter
 and greeting, a component gallery, an **analytics dashboard**, a
-**streaming AI-chat demo**, an **admin panel**, a **quiz app**, plus
-form, streaming and upload demos.
+**streaming AI-chat demo**, an **admin panel**, a **quiz app**, a
+**project inbox** record editor, plus form, streaming and upload demos.
 
 ## Deploying
 

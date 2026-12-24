@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-12 (Batch A — 0.1.0b2 prepared: README/docs truth pass, Beta classifier, zero test warnings, Python 3.14 verified; b2 not yet published, PyPI pending)_
+_Last updated: 2026-12-25 (M0-lite baseline evidence + docs truthfulness fixes; b2 still not published, PyPI pending)_
 
 ## Current phase
 
@@ -833,6 +833,25 @@ test-suite and a coverage-pragma comment only).
   with Node off PATH serves the counter (`/health` OK, real
   frontend). **Status: b2 prepared, NOT published** — publishing
   to TestPyPI and then PyPI each await the maintainer's go-ahead.
+- **M0-lite — baseline evidence (2026-12-25):** first step of the
+  maintainer-approved M0-lite → M1a (accessible tabs) → M1b (log
+  redaction) sequence, with independent review by budy (Muse of
+  yourstoreno00@gmail.com), who reproduced the e30fe90 baseline
+  exactly (286 tests, packaging 7/7, vitest 49/49, ~91% coverage,
+  Chromium/Playwright screenshots) and confirmed the tabs, log
+  exposure and b2-claim findings, plus focus-after-save landing on
+  BODY, unlinked validation errors, 320/390 px overflow and a
+  generic browser title. New evidence only, no framework changes:
+  Project Inbox example (47 logical UI lines, public API only),
+  patch/stream cost fixtures (322 nodes: 140 B vs 25,530 B;
+  3,000 nodes: 141 B vs 241,911 B, diff+serialize ~6.5 ms; stream
+  1,000×4 B chunks: 2,068,000 B actual SSE frames vs 65,893 B
+  delta model), synthetic-ID log check (session id in default
+  uvicorn access logs on every ID-bearing route), tabs audit.
+  Record: `docs/next/M0-baseline.md`. Docs truthfulness fixes in
+  the same change: README/GUIDE state b1 is on TestPyPI today, b2
+  prepared-not-published; GUIDE session-id URL claim corrected.
+  Suite: **292 passed, 7 skipped**.
 
 ## Test status
 
