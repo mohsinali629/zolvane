@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b3 prepared for TestPyPI after M1 sequence closed with independent PASS verdicts; b1 still on TestPyPI until upload, b2 never published, PyPI pending)_
+_Last updated: 2026-12-25 (0.1.0b3 published to TestPyPI and install-verified after M1 sequence closed with independent PASS verdicts; b2 never published, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1197,13 +1197,12 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Publish 0.1.0b3 to TestPyPI (maintainer only):** b3 artifacts
-   are built and verified locally (2026-12-25; b2 was never
-   published and is superseded). The maintainer approved preparing
-   b3 for TestPyPI; the upload itself uses the maintainer's token.
-   Real PyPI (pypi.org API token — a separate account from
-   TestPyPI) still needs its own explicit go-ahead. TestPyPI
-   currently serves b1 until the b3 upload lands.
+1. **Real PyPI release (maintainer only):** 0.1.0b3 was published
+   to TestPyPI on 2026-12-25 (wheel 144,794 B, sdist 337,865 B)
+   and install-from-TestPyPI verified in a fresh venv
+   (`__version__ == 0.1.0b3`); b2 was never published and is
+   superseded. Real PyPI (pypi.org API token — a separate account
+   from TestPyPI) still needs its own explicit go-ahead.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload
    the prepared `.github/workflows/ci.yml` (copy at
    `~/workspace/your_files/ci.yml`) — **required before the next
