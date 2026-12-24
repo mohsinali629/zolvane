@@ -98,6 +98,15 @@ def test_cli_server_logs_redact_session_ids() -> None:
                 assert json.loads(ws.recv())["type"] == "error"
         except Exception:
             pass  # a close instead of an error frame is also fine here
+        try:
+            # Query-string probe (reviewer finding): the id must stay
+            # redacted even when a query follows it in the log line.
+            with websockets_sync.connect(
+                f"ws://127.0.0.1:{port}/ws/{SYNTHETIC_ID}?x=1", proxy=None
+            ) as ws:
+                assert json.loads(ws.recv())["type"] == "error"
+        except Exception:
+            pass  # a close instead of an error frame is also fine here
         http.close()
         time.sleep(0.5)  # let access-log lines flush
     finally:
