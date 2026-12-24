@@ -234,6 +234,33 @@ describe("path-copying structural sharing (M2a)", () => {
     expect(baseTree.children[1]?.props.text).toBe("Count: 0");
   });
 
+  it("ignores an unknown op kind, preserving identity", () => {
+    // A newer server may send op kinds this cached frontend predates;
+    // mixed versions must degrade, not crash (pre-M2a behaviour).
+    const ops = [{ op: "future_op" }] as unknown as PatchOp[];
+    expect(applyPatch(baseTree, ops)).toBe(baseTree);
+  });
+
+  it("unknown op before a valid op still applies the valid op", () => {
+    const ops = [
+      { op: "future_op" },
+      { op: "update_props", id: "el-1", props: { text: "Count: 1" } },
+    ] as unknown as PatchOp[];
+    const next = applyPatch(baseTree, ops);
+    expect(findNodeById(next, "el-1")?.props.text).toBe("Count: 1");
+    expect(next.children[0]).toBe(baseTree.children[0]);
+  });
+
+  it("unknown op after a valid op keeps the valid result", () => {
+    const ops = [
+      { op: "update_props", id: "el-1", props: { text: "Count: 1" } },
+      { op: "future_op" },
+    ] as unknown as PatchOp[];
+    const next = applyPatch(baseTree, ops);
+    expect(findNodeById(next, "el-1")?.props.text).toBe("Count: 1");
+    expect(next.children[0]).toBe(baseTree.children[0]);
+  });
+
   it("applyStreamText copies only the path to the stream node", () => {
     const tree: UITree = {
       type: "page",

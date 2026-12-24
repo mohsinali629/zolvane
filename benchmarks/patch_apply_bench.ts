@@ -7,9 +7,13 @@
  * text, row > badge+button, divider), sequential el-N ids, exactly
  * 322 and 3,000 element nodes (page root excluded). Two patches per
  * size: one deep update_props, and a mixed batch (10 text updates,
- * 5 badge updates, 3 inserts, 3 removes). Reported: median apply
- * time over 50 runs after warmup. Node timings, not browser paint —
- * the browser-side render cost is not measured here.
+ * 5 badge updates, 3 inserts, 3 removes). Both implementations are
+ * measured: the pre-M2a clone-based applyPatch is inlined below as
+ * applyPatchClone (the same reference implementation the equivalence
+ * tests in frontend/src/patch.test.ts use), so the before column in
+ * docs/PERFORMANCE.md reproduces from this tree. Reported: median
+ * apply time over 50 runs after warmup. Node timings, not browser
+ * paint — the browser-side render cost is not measured here.
  *
  * Usage (Node >= 22, type stripping):
  *
@@ -73,17 +77,70 @@ function collectIds(tree: UITree): { texts: string[]; badges: string[] } {
   return { texts, badges };
 }
 
+/**
+ * The pre-M2a clone-based implementation, inlined as the "before"
+ * reference: deep-clone the whole tree via JSON, then mutate the
+ * clone. Kept identical to applyPatchReference in
+ * frontend/src/patch.test.ts.
+ */
+function applyPatchClone(tree: UITree, ops: PatchOp[]): UITree {
+  const next = JSON.parse(JSON.stringify(tree)) as UITree;
+  const find = (nodes: UINode[], id: string): UINode | null => {
+    for (const node of nodes) {
+      if (node.id === id) return node;
+      const found = node.children ? find(node.children, id) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  const slot = (
+    nodes: UINode[],
+    id: string,
+  ): { siblings: UINode[]; index: number } | null => {
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index] as UINode;
+      if (node.id === id) return { siblings: nodes, index };
+      const found = node.children ? slot(node.children, id) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const op of ops) {
+    if (op.op === "update_props") {
+      const node = find(next.children, op.id);
+      if (node) node.props = { ...node.props, ...op.props };
+    } else if (op.op === "replace") {
+      const found = slot(next.children, op.id);
+      if (found) found.siblings[found.index] = op.node;
+    } else if (op.op === "insert") {
+      const siblings =
+        op.parent_id === "root"
+          ? next.children
+          : find(next.children, op.parent_id)?.children;
+      if (siblings) siblings.splice(op.index, 0, op.node);
+    } else if (op.op === "remove") {
+      const found = slot(next.children, op.id);
+      if (found) found.siblings.splice(found.index, 1);
+    }
+  }
+  return next;
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)] as number;
 }
 
-function bench(tree: UITree, ops: PatchOp[]): number {
-  for (let i = 0; i < 10; i += 1) applyPatch(tree, ops);
+function bench(
+  apply: (tree: UITree, ops: PatchOp[]) => UITree,
+  tree: UITree,
+  ops: PatchOp[],
+): number {
+  for (let i = 0; i < 10; i += 1) apply(tree, ops);
   const times: number[] = [];
   for (let i = 0; i < 50; i += 1) {
     const start = performance.now();
-    applyPatch(tree, ops);
+    apply(tree, ops);
     times.push(performance.now() - start);
   }
   return median(times);
@@ -125,7 +182,11 @@ for (const size of [322, 3000]) {
       .map((id): PatchOp => ({ op: "remove", id })),
   ];
   console.log(
-    `${actual} nodes: single update_props median ${bench(tree, single).toFixed(3)} ms; ` +
-      `mixed batch (21 ops) median ${bench(tree, mixed).toFixed(3)} ms`,
+    `${actual} nodes: single update_props before (clone) ` +
+      `${bench(applyPatchClone, tree, single).toFixed(3)} ms, ` +
+      `after (path-copy) ${bench(applyPatch, tree, single).toFixed(3)} ms; ` +
+      `mixed batch (21 ops) before (clone) ` +
+      `${bench(applyPatchClone, tree, mixed).toFixed(3)} ms, ` +
+      `after (path-copy) ${bench(applyPatch, tree, mixed).toFixed(3)} ms`,
   );
 }

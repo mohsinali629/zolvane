@@ -87,16 +87,22 @@ ops, so even a 140-byte patch paid a full-tree clone and every node
 lost reference identity. M2a made application path-copying: only
 ancestors of changed nodes are copied. Measured with
 `benchmarks/patch_apply_bench.ts` (Node v24.22.1, same sandbox,
-median of 50 runs; trees mirror `benchmarks/cost_fixtures.py`).
-Node timings, not browser paint:
+median of 50 runs; trees mirror `benchmarks/cost_fixtures.py`). The
+bench measures both implementations — the pre-M2a clone-based
+`applyPatch` is inlined in it as a reference — so both columns
+reproduce from the current tree. Ranges below span three bench runs
+on 2026-12-25; this is a shared sandbox, so absolute values move
+with machine load, most visibly in the sub-0.1 ms cells. Node
+timings, not browser paint:
 
 | Tree | Patch | Before (clone) | After (path-copy) |
 | --- | --- | --- | --- |
-| 322 nodes | single `update_props` | 0.22 ms | ~0.01 ms |
-| 322 nodes | mixed batch, 21 ops | 0.23 ms | 0.034 ms |
-| 3,000 nodes | single `update_props` | 2.12 ms | ~0.015 ms |
-| 3,000 nodes | mixed batch, 21 ops | 2.23 ms | ~0.105 ms |
+| 322 nodes | single `update_props` | 0.21–0.23 ms | 0.004–0.013 ms |
+| 322 nodes | mixed batch, 21 ops | 0.22–0.23 ms | 0.019–0.036 ms |
+| 3,000 nodes | single `update_props` | 2.07–2.10 ms | ~0.013 ms |
+| 3,000 nodes | mixed batch, 21 ops | 2.16–2.26 ms | 0.16–0.18 ms |
 
 The remaining cost is the per-op depth-first search for the target
 id, still linear in tree size; the copy itself is now proportional
-to the changed paths. Reproduce: `node benchmarks/patch_apply_bench.ts`.
+to the changed paths. Reproduce: `node benchmarks/patch_apply_bench.ts`
+(prints before and after for both tree sizes).

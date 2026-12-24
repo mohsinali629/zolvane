@@ -10,8 +10,9 @@
  * are copied; untouched subtrees keep reference identity (===), so a
  * small patch on a large tree costs O(changed paths), not a
  * whole-tree JSON clone, and future render memoization can bail out
- * on unchanged subtrees. If no op changes anything (empty patch, or
- * every op targets an unknown id), the input tree itself is returned.
+ * on unchanged subtrees. If no op changes anything (empty patch,
+ * every op targets an unknown id, or ops are of an unknown kind
+ * from a newer server), the input tree itself is returned.
  *
  * applyStreamText handles the SSE "stream" events: it sets the text of
  * the stream_output node whose `stream_key` prop matches, again
@@ -131,6 +132,12 @@ function applyOp(tree: UITree, op: PatchOp): UITree {
       const children = removeFirst(tree.children, op.id);
       return children === tree.children ? tree : { ...tree, children };
     }
+    default:
+      // Unknown op kind — a newer server talking to an older cached
+      // frontend. Ignore it and keep the tree, as the pre-M2a
+      // clone-based implementation did, so mixed versions degrade
+      // instead of crashing.
+      return tree;
   }
 }
 

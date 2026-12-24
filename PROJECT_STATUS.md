@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M2a client patch path-copying built and verified locally, independent review pending; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M2a client patch path-copying; reviewer CHANGES REQUIRED on unknown-op handling + bench reproducibility, fix pass built and verified locally, re-review pending; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -920,17 +920,24 @@ test-suite and a coverage-pragma comment only).
   changed nodes are copied, untouched subtrees keep reference
   identity, and a patch that changes nothing returns the input
   tree itself. Op semantics, ordering and unknown-id behaviour
-  unchanged (there is no client resync-on-bad-patch path; unknown
-  ops were and are ignored, input never mutated). Measured with
-  `benchmarks/patch_apply_bench.ts` (Node v24.22.1, Linux x86_64
-  sandbox, 4 CPUs, median of 50): single `update_props` 322 nodes
-  0.22 → ~0.01 ms, 3,000 nodes 2.12 → ~0.015 ms; mixed 21-op batch
-  322 nodes 0.23 → 0.034 ms, 3,000 nodes 2.23 → ~0.105 ms. The
-  remaining cost is the per-op depth-first id search, still linear
-  in tree size. Suite: pytest **311 passed, 7 skipped** (no Python
-  change); vitest **74 passed** (67 + 7: reference identity,
-  no-change identity, malformed-op atomicity, seeded equivalence
-  vs the clone-based implementation). Independent review pending.
+  unchanged (there is no client resync-on-bad-patch path; input
+  never mutated). Independent review returned CHANGES REQUIRED:
+  the first cut had no default case for unknown op kinds, so a
+  newer server's op crashed an older cached frontend instead of
+  being ignored as the clone-based code did — fixed with a default
+  case returning the tree unchanged, plus tests. The bench now
+  inlines the clone-based reference so both columns reproduce.
+  Measured with `benchmarks/patch_apply_bench.ts` (Node v24.22.1,
+  Linux x86_64 sandbox, 4 CPUs, median of 50, ranges over three
+  runs): single `update_props` 322 nodes 0.21–0.23 → 0.004–0.013
+  ms, 3,000 nodes 2.07–2.10 → ~0.013 ms; mixed 21-op batch 322
+  nodes 0.22–0.23 → 0.019–0.036 ms, 3,000 nodes 2.16–2.26 →
+  0.16–0.18 ms. The remaining cost is the per-op depth-first id
+  search, still linear in tree size. Suite: pytest **311 passed,
+  7 skipped** (no Python change); vitest **77 passed** (67 + 7
+  M2a: reference identity, no-change identity, malformed-op
+  atomicity, seeded equivalence vs the clone-based implementation;
+  + 3 unknown-op cases from the review fix). Re-review pending.
 
 ## Test status
 
