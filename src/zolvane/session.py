@@ -154,9 +154,22 @@ class StreamState:
 class Session:
     """Everything the framework knows about one browser session."""
 
-    def __init__(self, session_id: str, path: str, *, client_host: str | None = None) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        path: str,
+        *,
+        client_host: str | None = None,
+        principal: str | None = None,
+    ) -> None:
         self.id = session_id
         self.path = path
+        # The authenticated principal this session is bound to (M3a):
+        # the identity the App auth hook returned at creation, or
+        # None when the app has no auth hook. Fixed for the
+        # session's life; the server re-checks presented credentials
+        # against it on every session-scoped request.
+        self.principal = principal
         # The direct peer address that created this session, as the
         # server saw it (Phase 9) — the identity the per-client
         # session limit counts by. ``None`` for sessions created
@@ -329,11 +342,15 @@ class SessionStore:
         self._ttl_seconds = ttl_seconds
         self._sessions: dict[str, Session] = {}
 
-    def create(self, path: str, *, client_host: str | None = None) -> Session:
+    def create(
+        self, path: str, *, client_host: str | None = None, principal: str | None = None
+    ) -> Session:
         """Create a fresh session for ``path`` with a secure random id."""
         self.prune_expired()
         session_id = secrets.token_urlsafe(32)
-        session = Session(session_id=session_id, path=path, client_host=client_host)
+        session = Session(
+            session_id=session_id, path=path, client_host=client_host, principal=principal
+        )
         self._sessions[session_id] = session
         return session
 
@@ -384,6 +401,16 @@ class SessionStore:
         """
         self.prune_expired()
         return sum(1 for s in self._sessions.values() if s.client_host == client_host)
+
+    def live_count_for_principal(self, principal: str) -> int:
+        """The number of live sessions bound to one principal (M3a).
+
+        Used by the server to enforce the app's optional
+        ``max_sessions_per_principal`` cap. Expired sessions are
+        reaped before counting, exactly as in :meth:`live_count`.
+        """
+        self.prune_expired()
+        return sum(1 for s in self._sessions.values() if s.principal == principal)
 
     def __len__(self) -> int:
         return len(self._sessions)

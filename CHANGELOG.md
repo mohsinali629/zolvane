@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Auth hook + session/principal separation (M3a):** additive
+  `App(auth=callable)` — the hook receives an `AuthRequest`
+  (method, path, headers, cookies, client host; new export) and
+  returns the principal identity or `None`/`False` to reject
+  (sync or async). Sessions bind to the principal at creation
+  (rejection → generic 401, no slot consumed) and every
+  session-scoped request re-checks it — tree, upload (before the
+  body is read), SSE connect and keep-alive re-check, WebSocket
+  handshake and every message — with a constant-time comparison
+  and identical generic 403 refusals, so a stolen session id
+  alone is not enough and revocation takes effect on the next
+  event. Hook exceptions/invalid returns fail closed (generic
+  500; only the exception type is logged). `page.principal`
+  exposes the bound identity to builders/handlers; optional
+  `max_sessions_per_principal` caps live sessions per principal.
+  No auth hook = pre-M3a bearer behaviour exactly; the framework
+  sets no auth cookies and has no built-in login (ADR 0013). No
+  frontend change (same-origin cookie transport already applies).
+
 ### Changed
 
 - **Sequenced stream delta frames (M2b step 2, protocol 3):** SSE

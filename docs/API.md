@@ -9,11 +9,12 @@ here, or the test suite fails._
 import zolvane as ui
 ```
 
-The package exports exactly five names (`zolvane.__all__`):
+The package exports exactly six names (`zolvane.__all__`):
 
 | Name | Kind |
 | ---- | ---- |
-| `App` | The application object: pages, theme, resource limits |
+| `App` | The application object: pages, theme, resource limits, auth hook |
+| `AuthRequest` | The request view handed to an `App(auth=...)` hook (M3a) |
 | `Page` | The per-render builder object passed to page functions |
 | `UploadedFile` | A file uploaded by a session's browser |
 | `validators` | The `zolvane.validators` module (form field validators) |
@@ -76,6 +77,8 @@ App(
     max_upload_bytes_per_session: int = 50_000_000,
     max_stream_chars: int = 1_000_000,
     max_concurrent_streams: int = 4,
+    auth: AuthHook | None = None,
+    max_sessions_per_principal: int | None = None,
 )
 ```
 
@@ -104,12 +107,38 @@ Parameters:
 - `max_concurrent_streams` — maximum generator streams running at
   once in one session; starting another is refused with an SSE
   `error` event.
+- `auth` — optional authentication hook (M3a): a callable taking an
+  `AuthRequest` and returning the principal identity (non-empty
+  string) the request's credentials belong to, or `None`/`False` to
+  reject; sync or async. It runs at session creation (rejection →
+  HTTP 401) and on every session-scoped request, where the returned
+  principal must match the session's bound principal (mismatch →
+  403), so a stolen session id alone is not enough. Exceptions and
+  invalid returns fail closed (generic 500). `None` (default) keeps
+  the bearer-session model exactly. See `AuthRequest` below and
+  ADR 0013.
+- `max_sessions_per_principal` — maximum live sessions per
+  authenticated principal (creation beyond it → HTTP 503); `None`
+  (default) means no per-principal cap. Requires `auth`.
 
-All five limits must be positive ints (bools are rejected); invalid
-values raise `ValueError` at construction. The limits are also
-readable as attributes: `app.title`, `app.theme`, `app.max_sessions`,
+All five resource limits (and `max_sessions_per_principal` when set)
+must be positive ints (bools are rejected); invalid values raise
+`ValueError` at construction. They are also readable as attributes:
+`app.title`, `app.theme`, `app.max_sessions`,
 `app.max_sessions_per_client`, `app.max_upload_bytes_per_session`,
-`app.max_stream_chars`, `app.max_concurrent_streams`.
+`app.max_stream_chars`, `app.max_concurrent_streams`, `app.auth`,
+`app.max_sessions_per_principal`.
+
+### `AuthRequest`
+
+The value handed to the `auth` hook. Fields: `method`, `path`,
+`headers` (mapping with lower-cased keys), `cookies` (parsed
+`Cookie` header), `client_host`; helpers `request.header(name)`
+(case-insensitive) and `request.cookie(name)`, each returning the
+value or `None`. Header/cookie values are credentials — never log
+them. The hook must be cheap: it runs on every WebSocket message
+and SSE keep-alive re-check as well as at creation (cache inside
+the hook if it consults a database).
 
 ### Methods
 
@@ -167,6 +196,14 @@ Page functions receive it as their only argument.
 The owning session's state dict (`dict[str, Any]`). Mutations persist
 across that session's events and are never visible to other
 sessions. See *Per-session state* in [GUIDE.md](GUIDE.md).
+
+### `page.principal`
+
+The authenticated principal this session is bound to (`str`), or
+`None` when the app has no `auth` hook (M3a). Fixed for the
+session's life. Read it in builders/handlers to render per-user UI
+and authorise actions. It is an identity string only — not a user
+record, not a login session, and it carries no roles.
 
 ### Containers
 

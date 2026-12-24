@@ -20,13 +20,17 @@ yet, so:
   session store, which is the planned unlock — not built yet.
 - **Sessions are not persisted across restarts.** A restart or
   redeploy ends every open session; users reload and start a fresh one.
-- **Session creation is unauthenticated, but capped.** Anyone who
-  can reach the server can create sessions; server-enforced caps
-  bound the damage (live-session cap, per-client session limit,
-  upload and stream quotas — see the `App(...)` options in
-  [API.md](API.md)). There is still no built-in user authentication:
-  put your own auth and rate limiting in front of Zolvane in
-  production (see "In front of the server" below).
+- **Session creation is capped, and optionally authenticated.**
+  Without an `auth` hook, anyone who can reach the server can
+  create sessions; server-enforced caps bound the damage
+  (live-session cap, per-client session limit, upload and stream
+  quotas — see the `App(...)` options in [API.md](API.md)). With
+  `App(auth=...)` (M3a), creation requires credentials your hook
+  accepts and each session is bound to that principal — a stolen
+  session id alone is then not enough. There is still no built-in
+  login or user store: credentials are issued by your login
+  service/proxy, and rate limiting stays in front (see
+  "Authentication" below).
 
 ## Option A — run it directly
 
@@ -144,22 +148,57 @@ not a readiness check, and it says nothing about session health.
 curl -f http://127.0.0.1:8000/health
 ```
 
+## Authentication
+
+Zolvane has no built-in login, user store, or cookie issuance.
+What it has (M3a, ADR 0013) is an **auth hook**: `App(auth=...)`
+receives each request's headers/cookies and returns the principal
+identity they belong to, or `None` to reject. Sessions bind to
+that principal and every session-scoped request re-checks it, so
+a leaked session id cannot be replayed without the principal's
+live credentials. Typical setups:
+
+- **Login service / SSO proxy sets a cookie** on the same domain;
+  the hook validates it (signature/session lookup) and returns
+  the user id. Same-origin browser traffic (fetch, WebSocket,
+  EventSource) sends cookies automatically — no frontend change.
+- **Authenticating reverse proxy** injects an identity header
+  (e.g. `X-Auth-User`); the hook reads it. Only safe when the
+  proxy strips that header from client requests and the app port
+  is unreachable except through the proxy — otherwise anyone can
+  forge it.
+- **Bearer token** validated by the hook, for non-browser clients.
+
+Whoever issues the credential cookie owns its flags — set them
+properly: `HttpOnly` (no JavaScript access), `Secure` (HTTPS
+only; terminate TLS at the proxy, Option B), `SameSite=Lax` or
+`Strict` (the app is same-origin; `Strict` is fine unless users
+arrive via cross-site links and must already be signed in), a
+scoped `Path=/`, and an expiry you are willing to defend —
+remember the hook re-checks on every event, so expiry/revocation
+takes effect promptly. The framework never sets, rotates, or logs
+auth cookies/headers; hook code must not log them either.
+
+The static frontend shell and `/health` stay public (they carry
+no session data). If even the app's existence must be hidden,
+gate those paths at the proxy too. A 401 at session creation
+shows the frontend's generic creation-failed error; sending
+signed-out visitors to a login page is the proxy/login service's
+job.
+
 ## In front of the server
 
-The server enforces resource caps (live sessions, per-client
-session limit, upload bytes, stream size/concurrency), but
-authentication and network rate limiting remain deployer
-responsibilities. Production deployments should put their own
-controls in front of Zolvane:
+The server enforces resource caps (live sessions, per-client and
+per-principal session limits, upload bytes, stream
+size/concurrency) and, with `auth`, principal binding. Network
+rate limiting remains a deployer responsibility:
 
-- **Authentication** at the proxy (or in front of the proxy) if the
-  app is not meant to be public — there is no built-in user auth,
-  and a session id is a bearer credential: whoever holds it owns
-  the session.
 - **Rate limiting** on `POST /api/sessions` at the proxy, to bound
-  session creation from any single source.
+  session creation (and credential guessing against your hook)
+  from any single source.
 - **TLS** terminated at the proxy (Option B); `zolvane run` itself
-  serves plain HTTP.
+  serves plain HTTP. Session ids and auth cookies are credentials
+  — never serve them over plaintext HTTP in production.
 
 ## Option C — Docker
 

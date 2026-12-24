@@ -348,8 +348,10 @@ in sync with Python-side component state over a persistent connection.
   without a built frontend and says nothing about session health.
 - **Deployment.** Single-worker only (see `docs/DEPLOYMENT.md`):
   one process, no replica load-balancing, sessions lost on restart.
-  Resource caps are server-enforced (Phase 6/9); authentication and
-  network rate limiting stay in front of the server, by design. A
+  Resource caps are server-enforced (Phase 6/9); authentication is
+  an optional app hook with principal binding (M3a, ADR 0013) —
+  credential issuance and network rate limiting stay in front of
+  the server, by design. A
   multi-stage Dockerfile is verified by the CI `docker` job (image
   build + `/health` smoke); `docker-compose.yml` itself has not
   been run (no Docker in the development environment).

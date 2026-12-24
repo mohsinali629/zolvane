@@ -28,9 +28,9 @@ token contrast) — see docs/THREAT_MODEL.md and ADR 0009.
 """
 
 from zolvane import validators
-from zolvane.app import App, Page
+from zolvane.app import App, AuthRequest, Page
 from zolvane.session import UploadedFile
 
 __version__ = "0.1.0b3"
 
-__all__ = ["App", "Page", "UploadedFile", "__version__", "validators"]
+__all__ = ["App", "AuthRequest", "Page", "UploadedFile", "__version__", "validators"]

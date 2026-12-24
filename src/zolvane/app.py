@@ -49,7 +49,8 @@ from __future__ import annotations
 import inspect
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
 
@@ -58,6 +59,41 @@ from zolvane.validators import Validator
 
 # A page builder receives a fresh Page for each render.
 PageBuilder = Callable[["Page"], None]
+
+
+@dataclass(frozen=True)
+class AuthRequest:
+    """The request view handed to an ``App(auth=...)`` hook (M3a).
+
+    Deliberately a small framework-owned value, not the Starlette
+    request: the hook contract stays stable if the transport layer
+    changes, and the hook cannot mutate routing/session state through
+    it. ``headers`` keys are lower-cased (use :meth:`header` for a
+    case-insensitive lookup); ``cookies`` is the parsed ``Cookie``
+    header. Header and cookie values are credentials — a hook must
+    never log them, and the framework never does.
+    """
+
+    method: str
+    path: str
+    headers: Mapping[str, str] = field(default_factory=dict)
+    cookies: Mapping[str, str] = field(default_factory=dict)
+    client_host: str | None = None
+
+    def header(self, name: str) -> str | None:
+        """One header value by case-insensitive name, or ``None``."""
+        return self.headers.get(name.lower())
+
+    def cookie(self, name: str) -> str | None:
+        """One cookie value by name, or ``None``."""
+        return self.cookies.get(name)
+
+
+# An auth hook (M3a): given the request, return the principal
+# identity (a non-empty string, e.g. a user id) the credentials
+# belong to, or None/False to reject. May be a plain or coroutine
+# function. Anything else returned fails closed (see server).
+AuthHook = Callable[[AuthRequest], "str | None | bool | Awaitable[str | None | bool]"]
 
 # A UI tree node: {"type": str, "id": str, "props": dict} — container nodes
 # additionally carry "children": [node, ...]. The full tree is
@@ -193,6 +229,7 @@ class Page:
     def __init__(self, session: Session) -> None:
         self._session = session
         self.state: dict[str, Any] = session.state
+
         self._nodes: list[Node] = []
         self._stack: list[list[Node]] = [self._nodes]
         self._handlers: dict[str, dict[str, EventHandler]] = {}
@@ -206,6 +243,22 @@ class Page:
         self._form_stack: list[str] = []
         self._stream_targets: dict[str, str] = {}
         self._tab_stack: list[dict[str, Any]] = []
+
+    @property
+    def principal(self) -> str | None:
+        """The authenticated principal this session is bound to (M3a).
+
+        The identity the ``App(auth=...)`` hook returned when the
+        session was created — e.g. a user id — or ``None`` when the
+        app has no auth hook. Builders and handlers read it to
+        render per-user UI and to authorise actions; it is fixed for
+        the session's life (every later request must present
+        credentials for the same principal). It is an identity
+        string only: not a user record, not a login session, and
+        carrying no roles — mapping it to accounts/permissions is
+        the app's job.
+        """
+        return self._session.principal
 
     # -- identity & node plumbing ---------------------------------------------
 
@@ -1471,6 +1524,8 @@ class App:
         max_upload_bytes_per_session: int = 50_000_000,
         max_stream_chars: int = 1_000_000,
         max_concurrent_streams: int = 4,
+        auth: AuthHook | None = None,
+        max_sessions_per_principal: int | None = None,
     ) -> None:
         """``theme`` is the app's initial colour theme: ``"system"``
         (default — follow the visitor's ``prefers-color-scheme``),
@@ -1503,6 +1558,28 @@ class App:
         * ``max_concurrent_streams`` — maximum number of generator
           streams running at once in one session; starting another is
           refused with an SSE ``error`` event.
+
+        ``auth`` (M3a, additive) is an optional authentication hook:
+        a callable taking an :class:`AuthRequest` and returning the
+        principal identity (non-empty string) the request's
+        credentials belong to, or ``None``/``False`` to reject. It
+        runs at session creation (rejection → HTTP 401, no session
+        created) and again on every session-scoped request —
+        WebSocket handshake and each message, SSE connect and
+        keep-alive re-check, upload, tree fetch — where the returned
+        principal must match the one the session was created for
+        (mismatch/rejection → 403), so a stolen session id alone is
+        not enough. Hook exceptions and invalid return values fail
+        closed. With no hook, behaviour is exactly the pre-M3a
+        bearer-session model. The framework sets no auth cookies:
+        credentials arrive however the deployment provides them
+        (a login service / proxy setting a cookie, proxy-injected
+        headers); see docs/DEPLOYMENT.md and ADR 0013.
+
+        ``max_sessions_per_principal`` caps live sessions per
+        authenticated principal (creation beyond it → HTTP 503);
+        ``None`` (default) means no per-principal cap. It requires
+        ``auth`` — without a hook there are no principals to count.
         """
         if theme not in _THEMES:
             raise ValueError(f"theme must be one of {_THEMES}: {theme!r}")
@@ -1519,6 +1596,17 @@ class App:
         self.max_concurrent_streams = _positive_limit(
             "max_concurrent_streams", max_concurrent_streams
         )
+        if auth is not None and not callable(auth):
+            raise TypeError("auth must be a callable or None")
+        self.auth = auth
+        if max_sessions_per_principal is None:
+            self.max_sessions_per_principal: int | None = None
+        else:
+            if auth is None:
+                raise ValueError("max_sessions_per_principal requires an auth hook")
+            self.max_sessions_per_principal = _positive_limit(
+                "max_sessions_per_principal", max_sessions_per_principal
+            )
         self._pages: dict[str, PageBuilder] = {}
 
     def page(self, path: str) -> Callable[[PageBuilder], PageBuilder]:

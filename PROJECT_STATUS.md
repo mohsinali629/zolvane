@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M2b step 2 sequenced stream deltas built and verified locally, independent review pending; M2b step 1 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M3a auth hook + principal binding built and verified locally, independent review pending; M2 closed with reviewer PASS; 0.1.0b3 on TestPyPI, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -989,7 +989,27 @@ test-suite and a coverage-pragma comment only).
   (JS gzip 78.67 kB). No browser check run locally — independent
   Chromium review pending. Bounded mixed-version case: an older
   frontend restoring a protocol-3 session blanks the stream region
-  until the terminal refresh (ADR 0012).
+  until the terminal refresh (ADR 0012). Independent review PASS;
+  M2b closed.
+- **M3a — auth hook + session/principal separation (2026-12-25):**
+  additive `App(auth=callable)` + `AuthRequest` export +
+  `page.principal` + optional `max_sessions_per_principal`
+  (ADR 0013). Hook runs at creation (generic 401, no slot
+  consumed) and on every scoped request — tree, upload before
+  body read, SSE connect + keep-alive re-check, WS handshake +
+  every message — requiring the bound principal (constant-time,
+  identical generic 403; auth runs before session lookup so
+  unauthenticated probing cannot distinguish known/unknown ids).
+  Exceptions/invalid returns fail closed (generic 500, exception
+  type only logged). Framework sets no auth cookies, no built-in
+  login; no-hook behaviour unchanged; no frontend change.
+  Suite: pytest **350 passed, 7 skipped** (333 + 17 new auth
+  integration tests); vitest **86 passed** (frontend untouched);
+  ruff/format/mypy strict clean. No browser check run locally —
+  independent Chromium review pending (cookie transport through
+  the real frontend is the browser-only proof). Remaining
+  honestly: ids still in URLs/proxy logs, no login/user store,
+  SSE revocation latency ≤ one keep-alive interval.
 
 ## Test status
 

@@ -151,12 +151,29 @@ Phase 9 hardening (see docs/THREAT_MODEL.md):
   WebSocket handshake's Origin policy now also guards session
   creation and uploads: a mismatched ``Origin`` gets HTTP 403, a
   missing one stays allowed.
+
+M3a auth hook (see ADR 0013):
+
+* When the app sets ``App(auth=...)``, the hook runs at session
+  creation (rejection -> HTTP 401, no session created) and the
+  returned principal identity is bound to the session. Every
+  session-scoped request then re-runs the hook and requires the
+  same principal (constant-time comparison): WebSocket handshake
+  and every message, SSE connect and keep-alive re-check, upload,
+  tree fetch. Rejection or mismatch -> 403 (WebSocket close 1008);
+  hook exceptions/invalid returns fail closed with a generic 500.
+  A stolen session id without the principal's credentials is
+  therefore not enough. With no hook, behaviour is exactly the
+  pre-M3a bearer-session model. The framework sets no auth
+  cookies; credentials are whatever the hook reads (cookies set by
+  a login service/proxy, proxy-injected headers).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import html
 import inspect
 import json
@@ -184,7 +201,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from zolvane._log_redaction import install_log_redaction, session_correlation_id
-from zolvane.app import App
+from zolvane.app import App, AuthRequest
 from zolvane.differ import diff_trees
 from zolvane.session import Session, SessionStore, StreamBatcher
 from zolvane.session import UploadedFile as StoredUpload
@@ -1083,6 +1100,116 @@ def _origin_matches_host(origin: str | None, host: str) -> bool:
         return False
 
 
+# Principal identities longer than this are treated as a hook bug
+# and fail closed: a principal is an identity string (user id,
+# subject claim), not a token or a profile blob.
+_MAX_PRINCIPAL_CHARS = 1024
+
+
+def _auth_request(
+    method: str,
+    path: str,
+    headers: Any,
+    cookies: Any,
+    client_host: str | None,
+) -> AuthRequest:
+    """Build the hook's request view from a Starlette request/socket.
+
+    Header names are lower-cased for the hook's case-insensitive
+    lookup; values pass through untouched (they may be credentials —
+    never logged here).
+    """
+    return AuthRequest(
+        method=method,
+        path=path,
+        headers={str(name).lower(): str(value) for name, value in headers.items()},
+        cookies={str(name): str(value) for name, value in cookies.items()},
+        client_host=client_host,
+    )
+
+
+async def _run_auth_hook(
+    zolvane_app: App, auth_request: AuthRequest
+) -> tuple[str | None, int | None]:
+    """Run the app's auth hook; return ``(principal, error_status)``.
+
+    ``error_status`` is None on success — including the no-hook case,
+    where ``principal`` is None and every caller proceeds exactly as
+    before M3a. Rejection (hook returns None/False) is 401 here;
+    session-scoped callers translate it to 403. Hook exceptions and
+    invalid returns (True, non-strings, empty/over-long strings)
+    fail closed as 500: a buggy hook must never authenticate
+    anyone. Only the exception *type* is logged — exception text
+    and request headers/cookies may carry credentials.
+    """
+    hook = zolvane_app.auth
+    if hook is None:
+        return None, None
+    try:
+        result = hook(auth_request)
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception as exc:
+        logger.error(
+            "auth hook raised %s for %s %s; failing closed",
+            type(exc).__name__,
+            auth_request.method,
+            auth_request.path,
+        )
+        return None, 500
+    if result is None or result is False:
+        return None, 401
+    if not isinstance(result, str) or not result or len(result) > _MAX_PRINCIPAL_CHARS:
+        logger.error(
+            "auth hook returned an invalid principal (%s) for %s %s; failing closed",
+            type(result).__name__,
+            auth_request.method,
+            auth_request.path,
+        )
+        return None, 500
+    return result, None
+
+
+async def _authenticate_scoped(
+    zolvane_app: App, auth_request: AuthRequest
+) -> tuple[str | None, int | None]:
+    """Authenticate a session-scoped request (M3a).
+
+    Like :func:`_run_auth_hook`, but rejection is 403, not 401: the
+    caller presented a session id, and the refusal must not
+    distinguish "no credentials" from "wrong principal" (see
+    :func:`_binding_ok`). Runs before the session lookup so an
+    unauthenticated caller gets the same refusal for known and
+    unknown ids alike. No-hook apps return ``(None, None)``.
+    """
+    principal, error = await _run_auth_hook(zolvane_app, auth_request)
+    if error == 401:
+        return None, 403
+    return principal, error
+
+
+def _binding_ok(principal: str | None, session: Session) -> bool:
+    """Whether ``principal`` may use ``session`` (M3a).
+
+    ``principal`` is None only for no-hook apps, where every
+    session is unbound and the bearer model applies unchanged.
+    With a hook, the session must carry a principal and the
+    comparison is constant-time.
+    """
+    if principal is None:
+        return True
+    if session.principal is None:
+        return False
+    return hmac.compare_digest(principal.encode("utf-8"), session.principal.encode("utf-8"))
+
+
+def _auth_refusal(status: int) -> JSONResponse:
+    """The generic refusal body for auth failures (no detail leaks)."""
+    if status == 500:
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"error": "forbidden"}, status_code=status)
+
+
 def create_app(
     zolvane_app: App,
     *,
@@ -1370,6 +1497,25 @@ def create_app(
             payload = {}
         if not isinstance(payload, dict):
             return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+        # Auth hook (M3a): runs before path/cap checks so an
+        # unauthenticated client learns nothing about pages or cap
+        # state and cannot consume session slots. Rejection is a
+        # generic 401; hook failure a generic 500. The returned
+        # principal is bound to the session below.
+        principal, auth_error = await _run_auth_hook(
+            zolvane_app,
+            _auth_request(
+                request.method,
+                request.url.path,
+                request.headers,
+                request.cookies,
+                request.client.host if request.client is not None else None,
+            ),
+        )
+        if auth_error == 401:
+            return JSONResponse({"error": "authentication required"}, status_code=401)
+        if auth_error is not None:
+            return _auth_refusal(auth_error)
         path = payload.get("path", "/")
         if not isinstance(path, str) or not path.startswith("/"):
             return JSONResponse(
@@ -1411,7 +1557,23 @@ def create_app(
                 },
                 status_code=503,
             )
-        session = store.create(path, client_host=client_host)
+        # Per-principal cap (M3a, opt-in): one authenticated
+        # principal cannot hold every slot either. Only reachable
+        # with an auth hook (enforced at App construction).
+        if (
+            zolvane_app.max_sessions_per_principal is not None
+            and principal is not None
+            and store.live_count_for_principal(principal) >= zolvane_app.max_sessions_per_principal
+        ):
+            return JSONResponse(
+                {
+                    "error": "this principal has reached its per-principal session limit "
+                    f"({zolvane_app.max_sessions_per_principal} live sessions); "
+                    "try again later"
+                },
+                status_code=503,
+            )
+        session = store.create(path, client_host=client_host, principal=principal)
         session.protocol = protocol
         try:
             tree = zolvane_app.render(session)
@@ -1440,9 +1602,24 @@ def create_app(
         builder now raises, the last rendered tree is returned
         instead of failing the restore outright.
         """
+        # Auth first (M3a): an unauthenticated caller gets the same
+        # refusal for known and unknown ids alike. The binding
+        # check needs the session, so it runs after the lookup.
+        auth_request = _auth_request(
+            request.method,
+            request.url.path,
+            request.headers,
+            request.cookies,
+            request.client.host if request.client is not None else None,
+        )
+        principal, auth_error = await _authenticate_scoped(zolvane_app, auth_request)
+        if auth_error is not None:
+            return _auth_refusal(auth_error)
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
+        if not _binding_ok(principal, session):
+            return _auth_refusal(403)
         async with session.lock:
             tree: dict[str, Any] | None
             try:
@@ -1485,9 +1662,26 @@ def create_app(
         # WebSocket handshake (see _origin_matches_host).
         if not _origin_matches_host(request.headers.get("origin"), request.headers.get("host", "")):
             return JSONResponse({"error": "origin does not match the host"}, status_code=403)
+        # Auth (M3a) before the session lookup and before any body
+        # is read: an unauthenticated or wrong-principal upload is
+        # refused without consuming the multipart body.
+        principal, auth_error = await _authenticate_scoped(
+            zolvane_app,
+            _auth_request(
+                request.method,
+                request.url.path,
+                request.headers,
+                request.cookies,
+                request.client.host if request.client is not None else None,
+            ),
+        )
+        if auth_error is not None:
+            return _auth_refusal(auth_error)
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
+        if not _binding_ok(principal, session):
+            return _auth_refusal(403)
         # Size enforcement, layer 1 (Phase 4 review fix): reject an
         # oversize body BEFORE parsing it, when the request carries a
         # Content-Length header. The applicable limit is the target
@@ -1639,9 +1833,25 @@ def create_app(
         unknown/expired-session error and it reloads into a fresh
         session.
         """
+        # Auth (M3a) at connect, before the session lookup; the
+        # captured request view is re-checked on every keep-alive
+        # tick below, so revoked/expired credentials end the stream
+        # within one keep-alive interval instead of streaming on.
+        auth_request = _auth_request(
+            request.method,
+            request.url.path,
+            request.headers,
+            request.cookies,
+            request.client.host if request.client is not None else None,
+        )
+        principal, auth_error = await _authenticate_scoped(zolvane_app, auth_request)
+        if auth_error is not None:
+            return _auth_refusal(auth_error)
         session = store.get(request.path_params["session_id"])
         if session is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
+        if not _binding_ok(principal, session):
+            return _auth_refusal(403)
         queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(
             maxsize=_MAX_QUEUED_SSE_EVENTS
         )
@@ -1660,6 +1870,17 @@ def create_app(
                         # (it is an alias of the builtin from 3.11 on).
                         if queue not in session.sse_queues:
                             return  # dropped as a slow consumer (Phase 9)
+                        if zolvane_app.auth is not None:
+                            # M3a keep-alive re-check: credentials
+                            # revoked/expired since connect (or a
+                            # hook now failing) end the stream; the
+                            # client's reconnect then gets the
+                            # scoped refusal instead of more data.
+                            re_principal, re_error = await _authenticate_scoped(
+                                zolvane_app, auth_request
+                            )
+                            if re_error is not None or not _binding_ok(re_principal, session):
+                                return
                         yield ": keep-alive\n\n"
                         continue
                     if queue not in session.sse_queues:
@@ -1688,10 +1909,31 @@ def create_app(
         if not _origin_matches_host(origin, websocket.headers.get("host", "")):
             await websocket.close(code=1008)
             return
+        # Auth (M3a) on the handshake credentials, before accept:
+        # rejection closes 1008 (policy), hook failure 1011
+        # (internal error) — neither reveals anything about the
+        # session id. The captured request view is re-checked on
+        # every message below, so revoked credentials stop working
+        # mid-connection, not just at the next reconnect.
+        auth_request = _auth_request(
+            "WEBSOCKET",
+            websocket.url.path,
+            websocket.headers,
+            websocket.cookies,
+            websocket.client.host if websocket.client is not None else None,
+        )
+        principal, auth_error = await _authenticate_scoped(zolvane_app, auth_request)
+        if auth_error is not None:
+            await websocket.close(code=1011 if auth_error == 500 else 1008)
+            return
         await websocket.accept()
         session = store.get(session_id)
         if session is None:
             await websocket.send_json({"type": "error", "message": "unknown session"})
+            await websocket.close(code=1008)
+            return
+        if not _binding_ok(principal, session):
+            await websocket.send_json({"type": "error", "message": "forbidden"})
             await websocket.close(code=1008)
             return
         try:
@@ -1723,6 +1965,23 @@ def create_app(
                     await websocket.close(code=1008)
                     return
                 session = live_session
+                if zolvane_app.auth is not None:
+                    # M3a per-message re-check: the hook runs again
+                    # on the handshake credentials, so revocation or
+                    # credential expiry takes effect on the next
+                    # event, not the next reconnect. Hooks should
+                    # therefore be cheap (cache inside the hook if
+                    # it consults a database).
+                    msg_principal, msg_error = await _authenticate_scoped(zolvane_app, auth_request)
+                    if msg_error is not None or not _binding_ok(msg_principal, session):
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "message": "internal error" if msg_error == 500 else "forbidden",
+                            }
+                        )
+                        await websocket.close(code=1011 if msg_error == 500 else 1008)
+                        return
                 try:
                     data: Any = json.loads(raw)
                 except json.JSONDecodeError:

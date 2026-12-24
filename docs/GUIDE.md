@@ -449,6 +449,53 @@ is trapped inside while it is open. `page.progress(value, max=...)`
 renders a determinate bar; `page.spinner(label)` an indeterminate
 loading indicator.
 
+### Authentication (optional)
+
+By default a session id is a bearer credential: whoever presents
+it owns the session. If your deployment already knows who the
+visitor is — a login service or reverse proxy that sets a cookie,
+or proxy-injected identity headers — pass an `auth` hook and
+Zolvane binds each session to that identity (the *principal*):
+
+```python
+import zolvane as ui
+
+
+def auth(request: ui.AuthRequest) -> str | None:
+    # The cookie was set by your login service / proxy; Zolvane
+    # never sets auth cookies itself. Return the principal
+    # identity, or None to reject.
+    return request.cookie("session_user")
+
+
+app = ui.App(title="Team dashboard", auth=auth,
+             max_sessions_per_principal=5)
+
+
+@app.page("/")
+def home(page: ui.Page) -> None:
+    page.heading(f"Hello, {page.principal}")
+```
+
+The hook runs at session creation (rejection → HTTP 401, no
+session created) and again on every session-scoped request —
+WebSocket handshake and each message, SSE connect and keep-alive
+re-check, upload, tree fetch — where the returned principal must
+match the session's. A stolen session id without the principal's
+credentials gets a generic 403; revoked credentials stop working
+on the next event. Hook exceptions fail closed. Keep the hook
+cheap (it runs per event; cache inside it if it hits a database),
+and never log header/cookie values — they are credentials.
+
+`page.principal` is the bound identity string (`None` without a
+hook): render per-user UI from it and authorise actions in your
+handlers. It is not a user record and carries no roles — mapping
+it to accounts and permissions is your app's job. There is still
+no built-in login, user store, or cookie issuance; see
+[DEPLOYMENT.md](DEPLOYMENT.md) for cookie-flag guidance and
+[THREAT_MODEL.md](THREAT_MODEL.md) for what this does and does not
+close.
+
 ### Running and deploying
 
 ```bash
@@ -475,8 +522,9 @@ systemd, and a Docker example — is covered in
   anything else). Sessions are lost on restart. Multi-worker serving
   would need an external session store, which is out of scope for
   now.
-- **Resource caps.** Session creation is unauthenticated, so `App`
-  carries server-enforced limits with generous defaults:
+- **Resource caps.** Session creation is unauthenticated unless
+  you configure the `auth` hook (above), so `App` carries
+  server-enforced limits with generous defaults:
   `max_sessions=1000` (creation beyond the cap → HTTP 503),
   `max_sessions_per_client=100` (one client's share of live
   sessions, also → HTTP 503; the client is the direct peer address,
