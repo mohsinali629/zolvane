@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b4 prepared for TestPyPI after M2/M3 closed with independent reviewer PASS verdicts; 0.1.0b3 on TestPyPI until upload, real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (0.1.0b4 published to TestPyPI and install-verified after M2/M3 closed with independent reviewer PASS verdicts; real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1331,13 +1331,10 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Publish 0.1.0b4 to TestPyPI (maintainer only):** b4
-   artifacts are built and verified locally in `dist/`
-   (2026-12-25; M2/M3 changes, each independently reviewed).
-   TestPyPI currently serves 0.1.0b3 until the b4 upload lands;
-   the upload itself uses the maintainer's TestPyPI token. After
-   upload: fresh-venv install-from-TestPyPI smoke, then flip
-   README/GUIDE/PROJECT_STATUS status wording. Real PyPI
+1. **Real PyPI release (maintainer only):** 0.1.0b4 was published
+   to TestPyPI on 2026-12-25 (wheel 163,510 B, sdist 400,401 B;
+   M2/M3 changes, each independently reviewed) and
+   install-from-TestPyPI verified in a fresh venv. Real PyPI
    (pypi.org API token — a separate account from TestPyPI) still
    needs its own explicit go-ahead.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload

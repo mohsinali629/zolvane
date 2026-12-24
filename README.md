@@ -9,9 +9,8 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** beta. `0.1.0b3` is published on
-> [TestPyPI](https://test.pypi.org/project/zolvane/0.1.0b3/) today;
-> `0.1.0b4` is the current codebase version, prepared for TestPyPI.
+> **Status:** beta. `0.1.0b4` is published on
+> [TestPyPI](https://test.pypi.org/project/zolvane/0.1.0b4/).
 > Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
