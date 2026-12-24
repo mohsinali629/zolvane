@@ -179,8 +179,16 @@ def test_streaming_example_over_sse_and_websocket() -> None:
         refresh_events = [data for name, data in events if name == "refresh"]
         assert refresh_events, "no refresh event after the stream finished"
         chunks = [data["chunk"] for data in stream_events]
-        assert chunks == [word + " " for word in EXPECTED_ANSWER.split()]
-        # Each event's "text" is the full accumulated buffer so far.
+        # M2b batching: chunks may coalesce into fewer frames (the
+        # example yields a word every 50 ms, the batch window), so
+        # the contract is the concatenation, not one frame per word.
+        assert "".join(chunks) == EXPECTED_ANSWER + " "
+        assert len(chunks) <= len(EXPECTED_ANSWER.split())
+        # Each event's "text" is the full accumulated buffer so far:
+        # a growing prefix of the final text.
+        texts_so_far = [data["text"] for data in stream_events]
+        assert all((EXPECTED_ANSWER + " ").startswith(text) for text in texts_so_far)
+        assert texts_so_far == sorted(texts_so_far, key=len)
         assert stream_events[-1]["text"] == EXPECTED_ANSWER + " "
         assert all(data["key"] == "answer" for data in stream_events)
 
@@ -307,7 +315,10 @@ def test_streaming_generator_failure_publishes_sse_error_and_session_survives(
             names = [name for name, _ in events]
             stream_events = [data for name, data in events if name == "stream"]
             error_events = [data for name, data in events if name == "error"]
-            assert [data["chunk"] for data in stream_events] == ["partial ", "text "]
+            # M2b batching may coalesce the two chunks into one
+            # frame; the joined delta is the contract.
+            assert "".join(data["chunk"] for data in stream_events) == "partial text "
+            assert stream_events[-1]["text"] == "partial text "
             assert len(error_events) == 1
             # The error arrives after the stream events it terminates.
             assert names.index("error") > names.index("stream")

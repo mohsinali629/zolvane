@@ -246,19 +246,25 @@ def test_sse_subscriber_queue_is_bounded_and_slow_subscriber_dropped() -> None:
     it held all 3,001 published events and was still subscribed.
     Post-fix the publisher drops the subscriber when its queue fills:
     the queue never exceeds the bound and is removed from the
-    session's subscriber set (its stream then closes)."""
+    session's subscriber set (its stream then closes).
+
+    M2b batching note: 3,000 small chunks now publish ~18 coalesced
+    frames, not 3,000, so the stand-in queue is sized below the
+    frame count to exercise the same drop policy (the endpoint
+    creates real subscriber queues with ``_MAX_QUEUED_SSE_EVENTS``;
+    the publisher's drop logic is bound-agnostic)."""
+    assert _MAX_QUEUED_SSE_EVENTS == 1000
     store = SessionStore()
     client = TestClient(create_app(make_stream_app(3000), session_store=store))
     payload = client.post("/api/sessions", json={"path": "/"}).json()
     session = store.get(payload["session_id"])
     assert session is not None
-    # A stand-in for a real subscriber queue (the endpoint creates
-    # them with this bound) whose owner never reads from it.
-    never_read: asyncio.Queue[Any] = asyncio.Queue(maxsize=_MAX_QUEUED_SSE_EVENTS)
+    # A stand-in subscriber queue whose owner never reads from it.
+    never_read: asyncio.Queue[Any] = asyncio.Queue(maxsize=10)
     session.sse_queues.add(never_read)
     start_stream_and_wait(client, session)
     assert wait_until(lambda: len(session.streams.get("out", "")) >= 3000 * 6)
-    assert never_read.qsize() <= _MAX_QUEUED_SSE_EVENTS
+    assert never_read.qsize() <= 10
     assert never_read not in session.sse_queues
 
 
