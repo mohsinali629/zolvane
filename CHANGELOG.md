@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b9] - 2026-12-25
+
+Studio spike release: the dogfooded visual builder (ADR 0019,
+independently reviewed PASS incl. Chromium flow and adversarial
+export probing). Honest spike scope: click-to-add, flat component
+list, eleven components; no drag-and-drop, nested containers,
+file persistence, or handler editing yet.
+
 ### Added
 
 - **M6 Studio spike — visual builder proof (ADR 0019):**

@@ -543,9 +543,7 @@ def design_from_json(text: str) -> list[dict[str, Any]]:
     except json.JSONDecodeError as error:
         raise ValueError(f"not valid JSON: {error.msg}") from error
     if isinstance(payload, dict) and payload.get("version", 1) != 1:
-        raise ValueError(
-            f"unsupported design version {payload.get('version')!r} (expected 1)"
-        )
+        raise ValueError(f"unsupported design version {payload.get('version')!r} (expected 1)")
     components = payload.get("components") if isinstance(payload, dict) else payload
     if not isinstance(components, list):
         raise ValueError('expected {"version": 1, "components": [...]}')
