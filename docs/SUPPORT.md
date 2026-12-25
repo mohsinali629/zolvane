@@ -38,7 +38,7 @@ conformance.
 port, one-time token → HttpOnly cookie, exact-Host check), shutdown
 lifecycle, and `auth=` composition are tested against the real
 loopback server with a fake webview, and independently reviewed.
-A real pywebview window has **not** been verified on any OS:
+A real pywebview window is verified on Windows only:
 
 | Platform | Webview | Status |
 | -------- | ------- | ------ |
