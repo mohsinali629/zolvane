@@ -607,8 +607,10 @@ systemd, and a Docker example — is covered in
 ### Desktop apps
 
 The same app can run in a native desktop window instead of a
-browser tab. Desktop mode is an optional extra — the core install
-never pulls a GUI toolkit:
+browser tab. Desktop mode is a **preview**: the server, launch
+gate and shutdown lifecycle are tested, but it has not yet been
+verified in a real window on Windows, macOS or Linux. It is an
+optional extra — the core install never pulls a GUI toolkit:
 
 ```bash
 pip install 'zolvane[desktop]'

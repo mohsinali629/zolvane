@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b7] - 2026-12-25
+
+Ships the desktop spike and the M4 first slice, each independently
+reviewed. Desktop mode is a **preview**: the launch gate and
+lifecycle are verified against the real loopback server with a
+fake webview, but no real window has been verified yet on
+Windows, macOS or Linux — treat it as experimental until that
+smoke test lands. Everything else is additive; existing apps
+render identical trees.
+
 ### Added
 
 - **M4 first slice — key helpers, typed design tokens, patterns
@@ -27,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ui.Design` and shows the record-form pattern. Additive only;
   apps using neither feature render identical trees.
 
-- **Desktop mode (spike, ADR 0016):** `app.run_desktop()` and
+- **Desktop mode (preview/spike, ADR 0016):** `app.run_desktop()` and
   `zolvane desktop app.py` run an app in a native pywebview window
   (WebView2 / WKWebView / GTK-WebKit or Qt). pywebview is an
   optional extra (`pip install 'zolvane[desktop]'`), imported

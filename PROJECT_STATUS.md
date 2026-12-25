@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b6 on real PyPI; desktop spike + M4 first slice built locally, independent review pending)_
+_Last updated: 2026-12-25 (0.1.0b7 prepared for PyPI — desktop preview + M4 first slice, both independent-review PASS; 0.1.0b6 on PyPI until upload)_
 
 ## Current phase
 
@@ -1091,7 +1091,7 @@ test-suite and a coverage-pragma comment only).
   go-ahead.
 
 - **Desktop spike — pywebview shell (2026-12-25, independent review
-  pending):** `app.run_desktop()` + `zolvane desktop app.py`
+  PASS for code/gate; real window unverified):** `app.run_desktop()` + `zolvane desktop app.py`
   (additive, ADR 0016). pywebview is the optional `zolvane[desktop]`
   extra, imported lazily only in `zolvane.desktop`; core install
   unchanged, missing extra is a clear `DesktopError`. Server binds
@@ -1109,7 +1109,7 @@ test-suite and a coverage-pragma comment only).
   Linux system libraries); private-mode storage does not persist;
   installer packaging out of scope.
 - **M4 first slice — patterns, key helpers, typed tokens
-  (2026-12-25, independent review pending):** `page.key_scope(...)`
+  (2026-12-25, independent review PASS):** `page.key_scope(...)`
   prefixes explicit keys; unkeyed fields/submit inside a keyed
   form derive keys from form key + label slug (Inbox migrated, no
   per-field key boilerplate, drafts still per-record, builder
@@ -1411,12 +1411,16 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Post-PyPI housekeeping (maintainer only):** 0.1.0b6 was
-   published to real PyPI on 2026-12-25 (wheel 167,366 B, sdist
-   418,574 B) and install-from-PyPI verified. Revoke the
-   account-scoped token and replace with a project-scoped one.
-   Optional: upload b6 to TestPyPI for parity, claim free
-   GitHub-org/npm/Docker names, update landing page version.
+1. **Publish 0.1.0b7 to PyPI (maintainer only):** b7 artifacts
+   built and verified locally 2026-12-25 (desktop preview + M4
+   first slice, each independently reviewed PASS; desktop real
+   window still unverified). PyPI currently serves 0.1.0b6 until
+   the b7 upload lands; upload uses the maintainer's pypi.org
+   token (project-scoped). After upload: fresh-venv
+   install-from-PyPI smoke, Windows desktop-window smoke, docs
+   flip. Also still open: revoke the account-scoped token used
+   for b6 if not yet done, claim free GitHub-org/npm/Docker
+   names, update landing page version.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload
    the prepared `.github/workflows/ci.yml` (copy at
    `~/workspace/your_files/ci.yml`) — **required before the next

@@ -46,10 +46,12 @@ pre-built and ships inside the Python package.
   upload bytes, stream size/concurrency), security headers with a strict
   Content-Security-Policy, a WebSocket origin check, and a written
   [threat model](docs/THREAT_MODEL.md).
-- **Desktop mode (optional extra)** — `pip install 'zolvane[desktop]'`
-  then `app.run_desktop()` or `zolvane desktop app.py` runs the same
-  app in a native window (pywebview), served on loopback behind a
-  per-launch secret gate. The core install pulls no GUI toolkit.
+- **Desktop mode (preview, optional extra)** —
+  `pip install 'zolvane[desktop]'` then `app.run_desktop()` or
+  `zolvane desktop app.py` runs the same app in a native window
+  (pywebview), served on loopback behind a per-launch secret gate.
+  The core install pulls no GUI toolkit. Preview: not yet verified
+  in a real window on Windows/macOS/Linux.
 
 ## Quickstart
 
