@@ -10,8 +10,8 @@ write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
 > **Status:** beta, published on
-> [TestPyPI](https://test.pypi.org/project/zolvane/).
-> Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
+> [PyPI](https://pypi.org/project/zolvane/) — `pip install zolvane`.
+> Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
 > [Roadmap](docs/ROADMAP.md) and [Project status](PROJECT_STATUS.md).
@@ -49,15 +49,13 @@ pre-built and ships inside the Python package.
 
 ## Quickstart
 
-Zolvane is in beta on TestPyPI. Install it with:
+Zolvane is in beta on PyPI. Install it with:
 
 ```bash
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
+pip install zolvane
 ```
 
-(The `--extra-index-url` is needed because Zolvane's dependencies
-live on PyPI, not TestPyPI. Plain `pip install zolvane` arrives
-with the PyPI release.)
+(Pre-releases appear on TestPyPI first; see the guide.)
 
 From a source checkout instead — for framework development, or to
 build the wheel yourself:
@@ -146,10 +144,8 @@ the single-worker limitation and the health check (`GET /health`).
   reviewed example.
 - **Python 3.10–3.14** are tested, all in the CI matrix. Newer
   interpreters may work but are not yet tested.
-- **Beta, and the name is not cleared yet.** Zolvane is on TestPyPI
-  and the PyPI release follows; the name has not had
-  legal/trademark clearance, so the beta is published without a
-  public announcement.
+- **Beta.** The API is additive-only within the beta, but expect
+  rough edges; pin an exact version for anything you depend on.
 
 ## Development setup
 

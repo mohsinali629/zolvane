@@ -24,16 +24,17 @@ builds see [TUTORIALS.md](TUTORIALS.md); for production see
 ## Installation
 
 Zolvane requires **Python 3.10 or newer** (3.10–3.14 are tested).
-It is in beta on TestPyPI (`0.1.0b5` today; nothing is on real
-PyPI yet) — install it with:
+It is in beta on PyPI — install it with:
 
 ```bash
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
+pip install zolvane
 ```
 
-(The `--extra-index-url` is needed because Zolvane's dependencies
-live on PyPI, not TestPyPI. Plain `pip install zolvane` arrives
-with the PyPI release.)
+Pre-releases also appear on
+[TestPyPI](https://test.pypi.org/project/zolvane/) first:
+`pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane`
+(the `--extra-index-url` is needed because Zolvane's dependencies
+live on PyPI, not TestPyPI).
 
 Alternatively, from a wheel built from this repository:
 

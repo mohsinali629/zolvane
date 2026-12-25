@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zolvane"
-version = "0.1.0b5"
+version = "0.1.0b6"
 description = "Python-first web UI framework — build beautiful interactive web apps in pure Python"
 readme = "README.md"
 license = "Apache-2.0"
@@ -50,7 +50,7 @@ dev = [
 zolvane = "zolvane.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/mohsinali629/zolvane"
+Homepage = "https://zolvane.vercel.app/"
 Repository = "https://github.com/mohsinali629/zolvane"
 Issues = "https://github.com/mohsinali629/zolvane/issues"
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b6] - 2026-12-25
+
+First release on real PyPI (`pip install zolvane`). No code
+changes since 0.1.0b5 — this release corrects the package
+metadata and documentation for the PyPI debut (homepage now
+https://zolvane.vercel.app/, install instructions point at PyPI)
+and republishes the independently reviewed M1c code from b5.
+
 ## [0.1.0b5] - 2026-12-25
 
 M1c reference-experience release: design tokens (motion,
