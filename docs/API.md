@@ -851,4 +851,4 @@ age = page.number_input("Age", value=18, validate=ui.validators.number_range(0, 
 ## `__version__`
 
 `zolvane.__version__` is the package version string (currently
-`0.1.0b7`, also printed by `zolvane --version`).
+`0.1.0b8`, also printed by `zolvane --version`).

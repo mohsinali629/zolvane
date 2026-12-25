@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b8] - 2026-12-25
+
+Ships the M4 components (radio group, switch, menu), independently
+reviewed with the keyboard patterns verified in Chromium. Desktop
+mode remains a **preview**: since 0.1.0b7 a real pywebview window
+has been verified on Windows (rendering, interaction and clean
+close, maintainer smoke 2026-12-25); macOS and Linux windows are
+still unverified.
+
 ### Added
 
 - **M4 components — radio group, switch, menu (ADR 0018):**

@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b7 published to PyPI — desktop preview + M4 first slice, both independent-review PASS; install-from-PyPI verified; desktop real window verified on Windows 2026-12-25 by maintainer smoke, macOS/Linux unverified)_
+_Last updated: 2026-12-25 (0.1.0b8 prepared for PyPI — M4 components radio/switch/menu, independent-review PASS; 0.1.0b7 on PyPI until upload; desktop real window verified on Windows 2026-12-25 by maintainer smoke, macOS/Linux unverified)_
 
 ## Current phase
 
@@ -1411,12 +1411,16 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Windows desktop-window smoke (maintainer only):** 0.1.0b7
-   was published to PyPI on 2026-12-25 (wheel 177,482 B, sdist
-   448,441 B) and install-from-PyPI verified. Still open: real
-   pywebview window smoke on Windows, revoke the b6
-   account-scoped token if not yet done, claim free
-   GitHub-org/npm/Docker names, update landing page version.
+1. **Publish 0.1.0b8 to PyPI (maintainer only):** b8 artifacts
+   built and verified locally 2026-12-25 (M4 components,
+   independently reviewed PASS; desktop window verified on
+   Windows, macOS/Linux unverified). PyPI currently serves
+   0.1.0b7 until the b8 upload lands; upload uses the
+   maintainer's pypi.org token (project-scoped). After upload:
+   fresh-venv install-from-PyPI smoke, docs flip. Also still
+   open: revoke the b6 account-scoped token if not yet done,
+   claim free GitHub-org/npm/Docker names, update landing page
+   version.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload
    the prepared `.github/workflows/ci.yml` (copy at
    `~/workspace/your_files/ci.yml`) — **required before the next

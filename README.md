@@ -26,7 +26,8 @@ pre-built and ships inside the Python package.
   instead of whole trees (measured: a one-text-change patch is 0.35% of
   the full tree on a 322-node page).
 - **A real component library** — layout (row/column/card/grid/sidebar/tabs),
-  inputs (text, number, select, checkbox, slider, textarea, file upload),
+  inputs (text, number, select, radio group, checkbox, switch, slider,
+  textarea, file upload), menus,
   data display (table, sortable/paginated dataframe, metrics, built-in
   bar/line charts), forms with server-side validation (error summary
   and unsaved-changes indicator opt-ins), modals, toasts, inline
