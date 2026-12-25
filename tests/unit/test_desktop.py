@@ -138,6 +138,22 @@ def test_window_gets_loopback_launch_url_and_gate_enforces_secret() -> None:
             seen["session_id"] = created.json()["session_id"]
             # Wrong cookie and wrong Host are both refused.
             assert http.get("/", headers={"Cookie": "zolvane_desktop=nope"}).status_code == 403
+            # Non-ASCII presented values are a generic 403, never a
+            # crash: str compare_digest raises TypeError on them
+            # (independent review finding).
+            assert (
+                http.get(
+                    "/__zolvane_desktop__/launch",
+                    params={"token": "tökén-üñïçødé"},
+                ).status_code
+                == 403
+            )
+            assert (
+                http.get(
+                    "/", headers={"Cookie": "zolvane_desktop=sécret-ü".encode("latin-1")}
+                ).status_code
+                == 403
+            )
             assert http.get("/", headers={**headers, "Host": "attacker.example"}).status_code == 403
 
     fake = FakeWebview(on_start)

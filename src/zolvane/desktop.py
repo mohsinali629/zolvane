@@ -145,7 +145,10 @@ class _DesktopGate:
         morsel = jar.get(_COOKIE_NAME)
         if morsel is None:
             return False
-        return hmac.compare_digest(morsel.value, self._cookie_secret)
+        return hmac.compare_digest(
+            morsel.value.encode("utf-8", "surrogatepass"),
+            self._cookie_secret.encode("ascii"),
+        )
 
     def _redeem_launch_token(self, query_string: str) -> bool:
         """Consume the one-time launch token; True only for its first use."""
@@ -153,7 +156,10 @@ class _DesktopGate:
         with self._lock:
             if self._launch_used:
                 return False
-            if not hmac.compare_digest(presented, self._launch_token):
+            if not hmac.compare_digest(
+                presented.encode("utf-8", "surrogatepass"),
+                self._launch_token.encode("ascii"),
+            ):
                 return False
             self._launch_used = True
             return True
