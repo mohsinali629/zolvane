@@ -12,12 +12,13 @@ so an example that breaks fails CI (see ADR 0010).
 | `dashboard.py` | An analytics dashboard whose sidebar filters drive every widget. | `sidebar`, `select`/`slider` filters, `metric` with computed delta, `dataframe`, bar/line `chart`s |
 | `ai_chat.py` | A chat UI with a streaming reply from a fake local "assistant". | Generator handlers, `stream_into`, `stream_output`, per-exchange stream keys, transcript in `page.state` |
 | `admin.py` | An admin panel: users table, status editing, delete-behind-a-modal, settings form. | `tab_group`/`tab`, `dataframe`, `form` + validators, `modal` confirm, `toast` |
-| `education.py` | A quiz with progress and scoring. | `select` as single-choice (no radio component yet), `checkbox`, `progress`, `badge`, feedback rendering |
+| `education.py` | A quiz with progress and scoring. | `select` as single-choice, `checkbox`, `progress`, `badge`, feedback rendering |
 | `form.py` | A validated signup form. | `page.form`, `submit_button`, `validate=`, `ui.validators` |
 | `streaming.py` | A generator handler streaming a fake answer word by word. | Generator handlers, SSE, `stream_output` buffer surviving reconnects |
 | `upload.py` | Pick a small .txt file; see its name, size and first characters. | `file_upload`, `UploadedFile`, session-memory-only storage |
 | `project_inbox.py` | Search, select and edit seeded project records with validation and save feedback (M0-lite baseline fixture). | `page.state` records, keyed list buttons, `form` + `validators.required()`, session-local edits |
 | `desktop_counter.py` | The counter in a native desktop window (needs `pip install 'zolvane[desktop]'`). | `app.run_desktop()`, `zolvane desktop`, loopback secret gate |
+| `studio.py` | Zolvane Studio (M6 spike): a visual builder that is itself a Zolvane app — palette, canvas, property editor, live preview, Python export, JSON save/load. | Dogfooding the public API, `page.state` design model, code generation, `ui.Design` branding |
 
 New to Zolvane? Work through [the tutorials](../docs/TUTORIALS.md)
 first — they build a dashboard and a chat app step by step — and

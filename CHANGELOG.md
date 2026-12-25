@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **M6 Studio spike — visual builder proof (ADR 0019):**
+  `examples/studio.py` is a visual builder that is itself a Zolvane
+  app (dogfood: public API only, no new runtime dependencies, no
+  frontend changes). Click-to-add palette of eleven core components
+  (heading, text, button, text input, select, checkbox, switch,
+  radio group, metric, alert, divider), canvas with select / move /
+  copy / delete, a property editor (label/text, key, variant,
+  options, placeholder) whose edits reflect immediately, a live
+  preview rendering the design as real components, and export of a
+  complete runnable Python app (input values assigned to variables
+  named after their keys; button handlers are TODO stubs).
+  Designs save/load as copy-paste JSON with validation. Builder
+  logic is plain functions over a design list, unit-tested including
+  exec-ing the generated code with hostile label strings. Honest
+  spike limits: no drag-and-drop, flat component list (no nested
+  containers), no file persistence, no handler editing. Runs in the
+  browser (`zolvane run examples/studio.py`) and as a desktop window
+  (`zolvane desktop examples/studio.py`).
+
 ## [0.1.0b8] - 2026-12-25
 
 Ships the M4 components (radio group, switch, menu), independently
