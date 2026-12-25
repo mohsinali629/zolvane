@@ -1855,6 +1855,34 @@ class App:
 
         return register
 
+    def run_desktop(
+        self,
+        *,
+        title: str | None = None,
+        width: int = 1100,
+        height: int = 760,
+        path: str = "/",
+        debug: bool = False,
+    ) -> None:
+        """Run this app in a desktop window (additive; ADR 0016).
+
+        Serves the app on ``127.0.0.1`` at an ephemeral port behind
+        a per-launch secret gate and shows it in a pywebview window
+        (WebView2 / WKWebView / GTK-WebKit or Qt). Blocks until the
+        window closes, then shuts the server down. ``title``
+        defaults to the app title; ``path`` is the page opened
+        first; ``debug=True`` enables webview developer tools.
+
+        Requires the optional extra — ``pip install
+        'zolvane[desktop]'``. Without it, raises
+        ``zolvane.desktop.DesktopError`` with that instruction and
+        starts nothing. An ``auth=`` hook, if set, still applies
+        inside the window exactly as in web mode.
+        """
+        from zolvane.desktop import run_desktop
+
+        run_desktop(self, title=title, width=width, height=height, path=path, debug=debug)
+
     def builder_for(self, path: str) -> PageBuilder | None:
         return self._pages.get(path)
 

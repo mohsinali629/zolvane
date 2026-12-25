@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Desktop mode (spike, ADR 0016):** `app.run_desktop()` and
+  `zolvane desktop app.py` run an app in a native pywebview window
+  (WebView2 / WKWebView / GTK-WebKit or Qt). pywebview is an
+  optional extra (`pip install 'zolvane[desktop]'`), imported
+  lazily; the core install is unchanged. The app is served on
+  `127.0.0.1` at an ephemeral port behind a per-launch secret gate
+  (one-time launch token exchanged for an HttpOnly cookie; generic
+  403 for everyone else), which composes with `App(auth=...)`.
+  Closing the window shuts the server down. Verified with a fake
+  webview against the real loopback server; not yet verified in a
+  real window on Windows/macOS/Linux.
+
 ## [0.1.0b6] - 2026-12-25
 
 First release on real PyPI (`pip install zolvane`). No code

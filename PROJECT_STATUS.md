@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b6 published to real PyPI — first PyPI release, same code as b5; install-from-PyPI verified)_
+_Last updated: 2026-12-25 (0.1.0b6 on real PyPI; desktop spike built locally, independent review pending)_
 
 ## Current phase
 
@@ -1089,6 +1089,25 @@ test-suite and a coverage-pragma comment only).
   verified locally, not published** — upload to TestPyPI uses
   the maintainer's token; real PyPI still needs its own explicit
   go-ahead.
+
+- **Desktop spike — pywebview shell (2026-12-25, independent review
+  pending):** `app.run_desktop()` + `zolvane desktop app.py`
+  (additive, ADR 0016). pywebview is the optional `zolvane[desktop]`
+  extra, imported lazily only in `zolvane.desktop`; core install
+  unchanged, missing extra is a clear `DesktopError`. Server binds
+  `127.0.0.1` ephemeral (socket bound before serving) in a thread,
+  window loads the loopback URL, close shuts the server down and
+  joins the thread. Loopback is gated by a per-launch secret:
+  one-time launch token exchanged for an HttpOnly SameSite=Strict
+  cookie, exact-Host check, generic 403/WebSocket close otherwise;
+  composes with `App(auth=...)`. `examples/desktop_counter.py`
+  added. Suite: pytest **394 passed, 7 skipped** (381 + 12 desktop
+  + 1 example); ruff/format clean; mypy strict clean (9 files).
+  pywebview 6.2.1 API-shape checked from a scratch venv install.
+  Honest gaps: **no real window verified** on Windows/macOS/Linux
+  (rendering, cookie exchange in each webview, close behaviour,
+  Linux system libraries); private-mode storage does not persist;
+  installer packaging out of scope.
 
 ## Test status
 

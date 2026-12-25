@@ -17,6 +17,12 @@ Options (Phase 5):
   proxy (only behind a trusted proxy).
 * ``ZOLVANE_HOST`` / ``ZOLVANE_PORT`` environment variables set the
   defaults for ``--host`` / ``--port``.
+
+``zolvane desktop app.py [--title T] [--width N] [--height N]
+[--debug]`` runs the same app file in a desktop window instead of a
+browser (ADR 0016): loopback-only ephemeral port behind a
+per-launch secret gate, pywebview window, clean shutdown on close.
+Requires the ``zolvane[desktop]`` extra.
 """
 
 from __future__ import annotations
@@ -188,7 +194,40 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="trust X-Forwarded-* headers from a reverse proxy (only behind a trusted proxy)",
     )
+    desktop_parser = subparsers.add_parser(
+        "desktop", help="run a Zolvane app file in a desktop window (needs zolvane[desktop])"
+    )
+    desktop_parser.add_argument("file", help="path to the app file, e.g. app.py")
+    desktop_parser.add_argument(
+        "--title", default=None, help="window title (default: the app's title)"
+    )
+    desktop_parser.add_argument(
+        "--width", type=int, default=1100, help="window width in pixels (default 1100)"
+    )
+    desktop_parser.add_argument(
+        "--height", type=int, default=760, help="window height in pixels (default 760)"
+    )
+    desktop_parser.add_argument(
+        "--debug", action="store_true", help="enable webview developer tools"
+    )
     return parser
+
+
+def _run_desktop(args: argparse.Namespace) -> int:
+    """``zolvane desktop``: load the app file, open it in a window."""
+    try:
+        app = load_app(args.file)
+    except AppLoadError as exc:
+        print(f"zolvane: error: {exc}", file=sys.stderr)
+        return 1
+    from zolvane.desktop import DesktopError
+
+    try:
+        app.run_desktop(title=args.title, width=args.width, height=args.height, debug=args.debug)
+    except (DesktopError, ValueError) as exc:
+        print(f"zolvane: error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -198,10 +237,12 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse exits on --help / --version / bad arguments
         return int(exc.code or 0)
-    if args.command != "run":
+    if args.command not in ("run", "desktop"):
         parser.print_usage(sys.stderr)
-        print("zolvane: error: a command is required (currently only 'run')", file=sys.stderr)
+        print("zolvane: error: a command is required ('run' or 'desktop')", file=sys.stderr)
         return 2
+    if args.command == "desktop":
+        return _run_desktop(args)
     if args.workers != 1:
         print(
             f"zolvane: error: --workers {args.workers} is not supported: "

@@ -200,6 +200,26 @@ handler registry, element map and input specs on the session, and
 return the tree. Raises `LookupError` if no page is registered for
 the session's path. (The server's render entry point.)
 
+#### `app.run_desktop(*, title=None, width=1100, height=760, path="/", debug=False)`
+
+```
+app.run_desktop(*, title: str | None = None, width: int = 1100,
+                height: int = 760, path: str = "/",
+                debug: bool = False) -> None
+```
+
+Additive (ADR 0016). Run the app in a desktop window: serve it on
+`127.0.0.1` at an ephemeral port behind a per-launch secret gate
+and show it in a pywebview window (WebView2 / WKWebView /
+GTK-WebKit or Qt). Blocks until the window closes, then shuts the
+server down. `title` defaults to the app title; `path` is the page
+opened first; `debug=True` enables webview developer tools.
+Requires the optional extra (`pip install 'zolvane[desktop]'`);
+without it raises `zolvane.desktop.DesktopError` with that
+instruction and starts nothing. Invalid `width`/`height`/`path`
+raise `ValueError`. An `auth=` hook still applies inside the
+window. The CLI equivalent is `zolvane desktop app.py`.
+
 #### `app.paths`
 
 Property: the sorted list of registered page paths.

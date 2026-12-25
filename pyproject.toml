@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Desktop mode (ADR 0016): pywebview is only ever imported lazily by
+# zolvane.desktop, so the core install never pulls a GUI toolkit.
+# On Linux the system GTK/WebKit or Qt libraries pywebview binds to
+# must also be present (see docs/GUIDE.md, "Desktop apps").
+desktop = [
+    "pywebview>=5.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

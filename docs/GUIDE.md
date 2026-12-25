@@ -566,6 +566,57 @@ Production deployment — nginx (WebSocket upgrade + unbuffered SSE),
 systemd, and a Docker example — is covered in
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
+### Desktop apps
+
+The same app can run in a native desktop window instead of a
+browser tab. Desktop mode is an optional extra — the core install
+never pulls a GUI toolkit:
+
+```bash
+pip install 'zolvane[desktop]'
+zolvane desktop app.py            # any existing app file
+zolvane desktop app.py --width 900 --height 640 --title "My Tool"
+```
+
+or from code, which is how you ship a desktop program:
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Counter")
+
+
+@app.page("/")
+def counter(page: ui.Page) -> None:
+    page.heading("Counter")
+    page.text(f"Count: {page.state.get('count', 0)}")
+
+
+if __name__ == "__main__":
+    app.run_desktop(width=520, height=420)
+```
+
+`run_desktop()` blocks until the window closes, then shuts the
+server down. Under the hood the app is served on `127.0.0.1` at an
+ephemeral port and shown in a pywebview window — WebView2 on
+Windows, WKWebView on macOS, GTK/WebKit or Qt on Linux. On Linux,
+pip alone is not enough: the system GTK 3 + WebKit2GTK libraries
+(with PyGObject) or Qt WebEngine must be installed through your
+distribution. Without the extra, `run_desktop()` raises a clear
+error naming the install command and starts nothing.
+
+Because handlers run with your OS authority, the loopback server
+is gated by a per-launch secret: only the window that redeemed the
+one-time launch token can talk to it, so other local processes,
+other users on a shared machine and DNS-rebinding web pages get a
+generic 403. An `auth=` hook, if your app sets one, still applies
+inside the window exactly as in web mode. The window uses
+pywebview's private mode, so browser storage (theme choice,
+session restore) does not persist across launches. See
+`examples/desktop_counter.py` and ADR 0016 for the design and its
+honest limits — desktop mode is a local shell, not a sandbox, and
+packaging into an installer is out of scope.
+
 ### Limits, honestly
 
 - **Single worker.** Sessions live in process memory, so a Zolvane

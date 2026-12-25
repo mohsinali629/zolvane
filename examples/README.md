@@ -17,6 +17,7 @@ so an example that breaks fails CI (see ADR 0010).
 | `streaming.py` | A generator handler streaming a fake answer word by word. | Generator handlers, SSE, `stream_output` buffer surviving reconnects |
 | `upload.py` | Pick a small .txt file; see its name, size and first characters. | `file_upload`, `UploadedFile`, session-memory-only storage |
 | `project_inbox.py` | Search, select and edit seeded project records with validation and save feedback (M0-lite baseline fixture). | `page.state` records, keyed list buttons, `form` + `validators.required()`, session-local edits |
+| `desktop_counter.py` | The counter in a native desktop window (needs `pip install 'zolvane[desktop]'`). | `app.run_desktop()`, `zolvane desktop`, loopback secret gate |
 
 New to Zolvane? Work through [the tutorials](../docs/TUTORIALS.md)
 first — they build a dashboard and a chat app step by step — and
