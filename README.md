@@ -9,8 +9,8 @@ admin panels and education apps by writing Python only. No JavaScript to
 write, no Node.js to install, no build step to run — the modern frontend is
 pre-built and ships inside the Python package.
 
-> **Status:** beta. `0.1.0b4` is published on
-> [TestPyPI](https://test.pypi.org/project/zolvane/0.1.0b4/).
+> **Status:** beta, published on
+> [TestPyPI](https://test.pypi.org/project/zolvane/).
 > Nothing is on real PyPI yet; the PyPI release follows. Runtime, components,
 > forms, streaming, packaging,
 > hardening, documentation, and quality gates are complete — see
@@ -123,9 +123,12 @@ the single-worker limitation and the health check (`GET /health`).
   stream buffers live in process memory: no multi-worker serving,
   and all of it is lost on restart. This is by design for now — a
   pluggable session store is the planned unlock.
-- **Sessions are bearer credentials** — possession of the session id
-  is the credential; there is **no built-in user authentication**.
-  Put your own auth and rate limiting in front of public deployments
+- **No built-in login or user store.** An `App(auth=...)` hook binds
+  sessions to a principal your code authenticates (cookie/header),
+  and sessions expire and rotate by default — but Zolvane ships no
+  login pages, password handling, or user database. Without the
+  hook, possession of the session id is the credential. Put rate
+  limiting in front of public deployments
   ([threat model](docs/THREAT_MODEL.md)).
 - **No stream-buffer reset API** — stream buffers accumulate per key
   for the session's life; apps that need a fresh region per exchange
