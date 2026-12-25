@@ -37,7 +37,17 @@ export interface ToastEffect {
   variant: "info" | "success" | "error";
 }
 
-export type Effect = ToastEffect;
+/**
+ * A screen-reader-only announcement effect (M1c, `page.announce`):
+ * no visual presence, delivered once with the reply.
+ */
+export interface AnnounceEffect {
+  type: "announce";
+  message: string;
+  politeness: "polite" | "assertive";
+}
+
+export type Effect = ToastEffect | AnnounceEffect;
 
 /**
  * One patch operation (protocol 2, Phase 4). Ops are matched by element

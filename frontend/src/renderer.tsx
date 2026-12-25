@@ -38,6 +38,14 @@
  * spinner) — the app shell passes the set of busy element ids as
  * `busyIds` (Phase 9: a set, so concurrent sends each keep their own
  * button busy until their own reply arrives).
+ *
+ * M1c nodes: `alert` (inline status; error is role="alert", other
+ * variants role="status", variant named for screen readers),
+ * `empty_state` (role="status" no-results panel), `form_error_summary`
+ * (server-prepended to opted-in forms; one focus-moving link per
+ * failing field), button `selected` (selection styling +
+ * aria-current), and the form dirty indicator (text-like drafts
+ * report dirty state up to FormNode; no event traffic).
  */
 
 import {
@@ -55,7 +63,11 @@ export function eventMessageFor(
   event: "click" | "change" | "close" | "submit",
   value?: string,
 ): ClientEventMessage {
-  const message: ClientEventMessage = { type: "event", element_id: node.id, event };
+  const message: ClientEventMessage = {
+    type: "event",
+    element_id: node.id,
+    event,
+  };
   if (value !== undefined) {
     message.value = value;
   }
@@ -95,7 +107,9 @@ function classNameFor(node: UINode, base: string): string {
 }
 
 function kebabToCamel(name: string): string {
-  return name.replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  return name.replace(/-([a-z])/g, (_match, letter: string) =>
+    letter.toUpperCase(),
+  );
 }
 
 /**
@@ -164,6 +178,12 @@ export interface ViewEnv {
    * response that can carry the current id does.
    */
   onSessionId?: (sessionId: string) => void;
+  /**
+   * Reports a text-like field's draft-dirty state to the enclosing
+   * form (M1c dirty indicator). Installed by FormNode; fields
+   * outside a form report to nobody.
+   */
+  onFieldDirty?: (elementId: string, dirty: boolean) => void;
 }
 
 function childrenOf(node: UINode, env: ViewEnv): ReactNode {
@@ -196,10 +216,12 @@ function DraftInputNode({
   node,
   send,
   kind,
+  onFieldDirty,
 }: {
   node: UINode;
   send: SendEvent;
   kind: "text" | "number" | "textarea";
+  onFieldDirty?: (elementId: string, dirty: boolean) => void;
 }) {
   const serverValue = valueString(node);
   const [draft, setDraft] = useState(serverValue);
@@ -217,6 +239,17 @@ function DraftInputNode({
     lastSentRef.current = null;
   }, [serverValue]);
 
+  // Dirty reporting (M1c): the enclosing form's unsaved-changes
+  // indicator counts fields whose draft differs from the last
+  // server-known value. Cleanup reports clean, so a field that
+  // unmounts (record switch, conditional removal) never leaves a
+  // stale dirty count behind.
+  const dirty = draft !== serverValue;
+  useEffect(() => {
+    onFieldDirty?.(node.id, dirty);
+    return () => onFieldDirty?.(node.id, false);
+  }, [dirty, node.id, onFieldDirty]);
+
   // A "change" event is committed on blur (and on Enter for single-line
   // inputs) — not per keystroke, and never twice for the same draft.
   const commit = () => {
@@ -229,7 +262,10 @@ function DraftInputNode({
   const error = errorOf(node);
   const shared = {
     id: node.id,
-    className: classNameFor(node, kind === "textarea" ? "zv-textarea" : "zv-input"),
+    className: classNameFor(
+      node,
+      kind === "textarea" ? "zv-textarea" : "zv-input",
+    ),
     style: styleFor(node),
     disabled: boolProp(node, "disabled"),
     "aria-invalid": error ? true : undefined,
@@ -270,7 +306,9 @@ function DraftInputNode({
 
 function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
   const options = Array.isArray(node.props.options)
-    ? node.props.options.filter((option): option is string => typeof option === "string")
+    ? node.props.options.filter(
+        (option): option is string => typeof option === "string",
+      )
     : [];
   const error = errorOf(node);
   return (
@@ -285,7 +323,9 @@ function SelectNode({ node, send }: { node: UINode; send: SendEvent }) {
         value={stringProp(node, "value")}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorIdFor(node) : undefined}
-        onChange={(event) => send(eventMessageFor(node, "change", event.target.value))}
+        onChange={(event) =>
+          send(eventMessageFor(node, "change", event.target.value))
+        }
       >
         {options.map((option) => (
           <option key={option} value={option}>
@@ -314,7 +354,13 @@ function CheckboxNode({ node, send }: { node: UINode; send: SendEvent }) {
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorIdFor(node) : undefined}
           onChange={(event) =>
-            send(eventMessageFor(node, "change", event.target.checked ? "true" : "false"))
+            send(
+              eventMessageFor(
+                node,
+                "change",
+                event.target.checked ? "true" : "false",
+              ),
+            )
           }
         />
         <span>{stringProp(node, "label")}</span>
@@ -449,7 +495,9 @@ function TableNode({ node }: { node: UINode }) {
           {rows.map((row, rowIndex) => (
             <tr key={rowIndex}>
               {(Array.isArray(row) ? row : []).map((cell, cellIndex) => (
-                <td key={cellIndex}>{cell === null || cell === undefined ? "" : String(cell)}</td>
+                <td key={cellIndex}>
+                  {cell === null || cell === undefined ? "" : String(cell)}
+                </td>
               ))}
             </tr>
           ))}
@@ -470,8 +518,8 @@ const openModalStack: object[] = [];
 
 /** Elements that can take keyboard focus inside a dialog. */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), ' +
-  'select:not([disabled]), textarea:not([disabled]), ' +
+  "a[href], button:not([disabled]), input:not([disabled]), " +
+  "select:not([disabled]), textarea:not([disabled]), " +
   '[tabindex]:not([tabindex="-1"])';
 
 function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
@@ -485,7 +533,9 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
   // (unmount), restore focus to whatever had it before the dialog opened.
   useEffect(() => {
     const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     dialogRef.current?.focus();
     return () => {
       if (previouslyFocused && document.contains(previouslyFocused)) {
@@ -526,7 +576,9 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
       if (!dialog) {
         return;
       }
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      );
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (!first || !last) {
@@ -579,7 +631,12 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
           <h2 className="zv-modal-title" id={titleId}>
             {stringProp(node, "title")}
           </h2>
-          <button type="button" className="zv-modal-close" aria-label="Close dialog" onClick={close}>
+          <button
+            type="button"
+            className="zv-modal-close"
+            aria-label="Close dialog"
+            onClick={close}
+          >
             ×
           </button>
         </div>
@@ -593,7 +650,9 @@ function ModalNode({ node, env }: { node: UINode; env: ViewEnv }) {
 function ButtonContent({ node, busy }: { node: UINode; busy: boolean }) {
   return (
     <>
-      {busy && <span className="zv-spinner zv-button-spinner" aria-hidden="true" />}
+      {busy && (
+        <span className="zv-spinner zv-button-spinner" aria-hidden="true" />
+      )}
       {stringProp(node, "label")}
     </>
   );
@@ -611,6 +670,26 @@ function FormNode({ node, env }: { node: UINode; env: ViewEnv }) {
   // knows nothing about), or back on the submit button after a
   // successful save (the toast announces the outcome).
   const pendingSubmitRef = useRef<string | null>(null);
+  // Fields currently holding an unsaved draft (M1c dirty indicator).
+  // Text-like inputs report through onFieldDirty; the callback
+  // identity is stable so their reporting effects do not churn.
+  const [dirtyIds, setDirtyIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const onFieldDirty = useCallback((elementId: string, dirty: boolean) => {
+    setDirtyIds((current) => {
+      if (current.has(elementId) === dirty) {
+        return current;
+      }
+      const next = new Set(current);
+      if (dirty) {
+        next.add(elementId);
+      } else {
+        next.delete(elementId);
+      }
+      return next;
+    });
+  }, []);
   const baseSend = env.send;
   // Stable wrapper identity (Phase 9 lesson): children such as modals
   // key effects on `send`, so a fresh closure per render would tear
@@ -668,8 +747,64 @@ function FormNode({ node, env }: { node: UINode; env: ViewEnv }) {
       data-zv-form-id={node.id}
       onSubmit={(event) => event.preventDefault()}
     >
-      {childrenOf(node, { ...env, send })}
+      {childrenOf(node, { ...env, send, onFieldDirty })}
+      {boolProp(node, "dirty_indicator") && dirtyIds.size > 0 && (
+        <p className="zv-form-dirty" role="status">
+          <span className="zv-form-dirty-dot" aria-hidden="true" />
+          {dirtyIds.size === 1
+            ? "1 unsaved change"
+            : `${dirtyIds.size} unsaved changes`}
+        </p>
+      )}
     </form>
+  );
+}
+
+/**
+ * Form error summary (M1c): the server prepends this node to a form
+ * that opted in with `error_summary=True` while fields have errors.
+ * One link per failing field; activating a link moves focus to the
+ * field (the href keeps it a real link for keyboard/AT, the click
+ * handler does the focusing a bare fragment jump would not).
+ * `role="alert"` announces the summary when it appears in a reply;
+ * the M1a focus move to the first invalid field still happens.
+ */
+function FormErrorSummaryNode({ node }: { node: UINode }) {
+  const raw = Array.isArray(node.props.errors) ? node.props.errors : [];
+  const errors = raw.filter(
+    (entry): entry is { field_id: string; label: string; message: string } =>
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as { field_id?: unknown }).field_id === "string" &&
+      typeof (entry as { label?: unknown }).label === "string" &&
+      typeof (entry as { message?: unknown }).message === "string",
+  );
+  if (errors.length === 0) {
+    return null;
+  }
+  return (
+    <div className="zv-form-error-summary" role="alert">
+      <p className="zv-form-error-summary-title">
+        {errors.length === 1
+          ? "There is 1 error in this form"
+          : `There are ${errors.length} errors in this form`}
+      </p>
+      <ul className="zv-form-error-summary-list">
+        {errors.map((error) => (
+          <li key={error.field_id}>
+            <a
+              href={`#${error.field_id}`}
+              onClick={(event) => {
+                event.preventDefault();
+                document.getElementById(error.field_id)?.focus();
+              }}
+            >
+              {error.label}: {error.message}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -679,7 +814,8 @@ function SubmitButtonNode({ node, env }: { node: UINode; env: ViewEnv }) {
   const onClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     // Collect the enclosing form subtree's current input values from
     // the DOM (drafts included) and send them with the submit event.
-    const formElement = event.currentTarget.closest<HTMLElement>("[data-zv-form-id]");
+    const formElement =
+      event.currentTarget.closest<HTMLElement>("[data-zv-form-id]");
     const values: Record<string, string> = {};
     if (formElement) {
       formElement
@@ -731,7 +867,9 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
       return;
     }
     if (!env.sessionId) {
-      env.onUploadError?.("Not connected to the server — the upload was not sent.");
+      env.onUploadError?.(
+        "Not connected to the server — the upload was not sent.",
+      );
       return;
     }
     const body = new FormData();
@@ -837,6 +975,9 @@ function hasFocusableDescendant(node: UINode): boolean {
       return true;
     case "tab_group":
       return (node.children ?? []).length > 0;
+    case "form_error_summary":
+      // Summary links are focusable (M1c).
+      return true;
     default:
       return (node.children ?? []).some(hasFocusableDescendant);
   }
@@ -944,7 +1085,9 @@ function TabGroupNode({ node, env }: { node: UINode; env: ViewEnv }) {
           // lands on the active tab (APG manual activation), not
           // the last-focused inactive header. Moving between
           // headers keeps relatedTarget inside and does not reset.
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
             setFocusedId(null);
           }
         }}
@@ -1123,7 +1266,8 @@ function ChartNode({ node }: { node: UINode }) {
                       const x =
                         data.length === 1
                           ? width / 2
-                          : pad + (index * (width - 2 * pad)) / (data.length - 1);
+                          : pad +
+                            (index * (width - 2 * pad)) / (data.length - 1);
                       return `${x},${y(point.value)}`;
                     })
                     .join(" ")}
@@ -1166,14 +1310,25 @@ export function NodeView({
   busyIds,
   sessionId,
   onUploadError,
+  onSessionId,
+  onFieldDirty,
 }: {
   node: UINode;
   send: SendEvent;
   busyIds?: ReadonlySet<string>;
   sessionId?: string | null;
   onUploadError?: (message: string) => void;
+  onSessionId?: (sessionId: string) => void;
+  onFieldDirty?: (elementId: string, dirty: boolean) => void;
 }) {
-  const env: ViewEnv = { send, busyIds, sessionId, onUploadError };
+  const env: ViewEnv = {
+    send,
+    busyIds,
+    sessionId,
+    onUploadError,
+    onSessionId,
+    onFieldDirty,
+  };
   switch (node.type) {
     case "heading": {
       const level = numberProp(node, "level", 1);
@@ -1209,21 +1364,77 @@ export function NodeView({
     case "badge": {
       const variant = stringProp(node, "variant") || "info";
       return (
-        <span className={classNameFor(node, `zv-badge zv-badge-${variant}`)} style={styleFor(node)}>
+        <span
+          className={classNameFor(node, `zv-badge zv-badge-${variant}`)}
+          style={styleFor(node)}
+        >
           {stringProp(node, "text")}
         </span>
       );
     }
     case "divider":
-      return <hr className={classNameFor(node, "zv-divider")} style={styleFor(node)} />;
+      return (
+        <hr
+          className={classNameFor(node, "zv-divider")}
+          style={styleFor(node)}
+        />
+      );
+    case "alert": {
+      // Inline status alert (M1c). Error interrupts (role="alert");
+      // other variants are polite (role="status"). The variant is
+      // named for screen readers, never conveyed by colour alone.
+      const variant = stringProp(node, "variant") || "info";
+      const title = stringProp(node, "title");
+      const variantLabel =
+        variant === "error"
+          ? "Error: "
+          : variant === "warning"
+            ? "Warning: "
+            : variant === "success"
+              ? "Success: "
+              : "Note: ";
+      return (
+        <div
+          className={classNameFor(node, `zv-alert zv-alert-${variant}`)}
+          style={styleFor(node)}
+          role={variant === "error" ? "alert" : "status"}
+        >
+          <span className="zv-visually-hidden">{variantLabel}</span>
+          {title && <p className="zv-alert-title">{title}</p>}
+          <p className="zv-alert-message">{stringProp(node, "message")}</p>
+        </div>
+      );
+    }
+    case "empty_state": {
+      // Designed "nothing here" panel (M1c); role="status" so its
+      // appearance (e.g. a search matching nothing) is announced.
+      const description = stringProp(node, "description");
+      return (
+        <div
+          className={classNameFor(node, "zv-empty-state")}
+          style={styleFor(node)}
+          role="status"
+        >
+          <p className="zv-empty-state-title">{stringProp(node, "title")}</p>
+          {description && (
+            <p className="zv-empty-state-description">{description}</p>
+          )}
+        </div>
+      );
+    }
     case "metric": {
-      const delta = typeof node.props.delta === "string" ? node.props.delta : null;
+      const delta =
+        typeof node.props.delta === "string" ? node.props.delta : null;
       return (
         <div className={classNameFor(node, "zv-metric")} style={styleFor(node)}>
           <span className="zv-metric-label">{stringProp(node, "label")}</span>
-          <span className="zv-metric-value">{String(node.props.value ?? "")}</span>
+          <span className="zv-metric-value">
+            {String(node.props.value ?? "")}
+          </span>
           {delta !== null && (
-            <span className={`zv-metric-delta zv-metric-delta-${deltaDirection(delta)}`}>
+            <span
+              className={`zv-metric-delta zv-metric-delta-${deltaDirection(delta)}`}
+            >
               {delta}
             </span>
           )}
@@ -1244,7 +1455,8 @@ export function NodeView({
     case "progress": {
       const max = numberProp(node, "max", 100);
       const value = numberProp(node, "value", 0);
-      const percent = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
+      const percent =
+        max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
       return (
         <div
           className={classNameFor(node, "zv-progress")}
@@ -1260,7 +1472,11 @@ export function NodeView({
     }
     case "spinner":
       return (
-        <div className={classNameFor(node, "zv-spinner-wrap")} style={styleFor(node)} role="status">
+        <div
+          className={classNameFor(node, "zv-spinner-wrap")}
+          style={styleFor(node)}
+          role="status"
+        >
           <span className="zv-spinner" aria-hidden="true" />
           <span>{stringProp(node, "label")}</span>
         </div>
@@ -1268,13 +1484,19 @@ export function NodeView({
     case "button": {
       const variant = stringProp(node, "variant") || "primary";
       const busy = busyIds?.has(node.id) ?? false;
+      // Selected list item (M1c): selection styling + aria-current.
+      const selected = boolProp(node, "selected");
       return (
         <button
           type="button"
-          className={classNameFor(node, `zv-button zv-button-${variant}`)}
+          className={classNameFor(
+            node,
+            `zv-button zv-button-${variant}${selected ? " zv-button-selected" : ""}`,
+          )}
           style={styleFor(node)}
           disabled={boolProp(node, "disabled") || busy}
           aria-busy={busy || undefined}
+          aria-current={selected ? "true" : undefined}
           onClick={() => send(eventMessageFor(node, "click"))}
         >
           <ButtonContent node={node} busy={busy} />
@@ -1283,12 +1505,35 @@ export function NodeView({
     }
     case "submit_button":
       return <SubmitButtonNode node={node} env={env} />;
+    case "form_error_summary":
+      return <FormErrorSummaryNode node={node} />;
     case "text_input":
-      return <DraftInputNode node={node} send={send} kind="text" />;
+      return (
+        <DraftInputNode
+          node={node}
+          send={send}
+          kind="text"
+          onFieldDirty={onFieldDirty}
+        />
+      );
     case "textarea":
-      return <DraftInputNode node={node} send={send} kind="textarea" />;
+      return (
+        <DraftInputNode
+          node={node}
+          send={send}
+          kind="textarea"
+          onFieldDirty={onFieldDirty}
+        />
+      );
     case "number_input":
-      return <DraftInputNode node={node} send={send} kind="number" />;
+      return (
+        <DraftInputNode
+          node={node}
+          send={send}
+          kind="number"
+          onFieldDirty={onFieldDirty}
+        />
+      );
     case "select":
       return <SelectNode node={node} send={send} />;
     case "checkbox":
@@ -1299,7 +1544,10 @@ export function NodeView({
       return <FileUploadNode node={node} env={env} />;
     case "stream_output":
       return (
-        <div className={classNameFor(node, "zv-stream-output")} style={styleFor(node)}>
+        <div
+          className={classNameFor(node, "zv-stream-output")}
+          style={styleFor(node)}
+        >
           {stringProp(node, "text")}
         </div>
       );
@@ -1313,7 +1561,10 @@ export function NodeView({
       return <div className="zv-tab-panel">{childrenOf(node, env)}</div>;
     case "sidebar":
       return (
-        <aside className={classNameFor(node, "zv-sidebar")} style={styleFor(node)}>
+        <aside
+          className={classNameFor(node, "zv-sidebar")}
+          style={styleFor(node)}
+        >
           {childrenOf(node, env)}
         </aside>
       );
@@ -1335,7 +1586,10 @@ export function NodeView({
       );
     case "card":
       return (
-        <section className={classNameFor(node, "zv-card")} style={styleFor(node)}>
+        <section
+          className={classNameFor(node, "zv-card")}
+          style={styleFor(node)}
+        >
           {typeof node.props.title === "string" && (
             <h3 className="zv-card-title">{node.props.title}</h3>
           )}
@@ -1356,7 +1610,11 @@ export function NodeView({
     case "modal":
       return <ModalNode node={node} env={env} />;
     default:
-      return <p className="zv-text zv-unsupported">Unsupported element: {node.type}</p>;
+      return (
+        <p className="zv-text zv-unsupported">
+          Unsupported element: {node.type}
+        </p>
+      );
   }
 }
 

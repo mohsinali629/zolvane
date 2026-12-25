@@ -21,6 +21,7 @@ from pathlib import Path
 CSS_PATH = Path(__file__).resolve().parents[2] / "frontend" / "src" / "index.css"
 
 AA_NORMAL_TEXT = 4.5
+AA_NON_TEXT = 3.0  # WCAG 1.4.11: essential boundaries / focus indicators
 
 # (description, foreground token, background token) — the token pairs
 # used for text by the components in index.css.
@@ -50,6 +51,32 @@ TEXT_PAIRS: list[tuple[str, str, str]] = [
     ("metric delta up on surface", "--zv-color-success", "--zv-color-surface"),
     ("metric delta down on raised surface", "--zv-color-danger", "--zv-color-surface-raised"),
     ("metric delta down on surface", "--zv-color-danger", "--zv-color-surface"),
+    # M1c: alert/empty-state/summary text on the soft backgrounds.
+    ("alert info text", "--zv-color-text", "--zv-color-accent-soft"),
+    ("alert success text", "--zv-color-text", "--zv-color-success-soft"),
+    ("alert warning text", "--zv-color-text", "--zv-color-warning-soft"),
+    ("alert error text", "--zv-color-text", "--zv-color-danger-soft"),
+    ("error summary link", "--zv-color-danger", "--zv-color-danger-soft"),
+    ("empty state description", "--zv-color-text-muted", "--zv-color-surface"),
+    ("selected button label", "--zv-color-text", "--zv-color-accent-soft"),
+]
+
+# (description, foreground token, background token) — non-text pairs
+# whose boundary/indicator must be identifiable (WCAG 1.4.11, M1c).
+# Decorative borders (--zv-color-border on cards/tables) are
+# deliberately absent: that content is identifiable without them.
+NON_TEXT_PAIRS: list[tuple[str, str, str]] = [
+    ("focus ring on page background", "--zv-color-focus-ring", "--zv-color-bg"),
+    ("focus ring on surface", "--zv-color-focus-ring", "--zv-color-surface"),
+    ("focus ring on raised surface", "--zv-color-focus-ring", "--zv-color-surface-raised"),
+    ("control border on page background", "--zv-color-border-strong", "--zv-color-bg"),
+    ("control border on surface", "--zv-color-border-strong", "--zv-color-surface"),
+    ("control border on raised", "--zv-color-border-strong", "--zv-color-surface-raised"),
+    ("control border on hover", "--zv-color-border-strong", "--zv-color-surface-hover"),
+    ("primary button fill on page", "--zv-color-accent", "--zv-color-bg"),
+    ("danger button fill on page", "--zv-color-danger", "--zv-color-bg"),
+    ("selected button edge", "--zv-color-accent", "--zv-color-surface-raised"),
+    ("dirty dot on page background", "--zv-color-warning", "--zv-color-bg"),
 ]
 
 
@@ -130,3 +157,17 @@ def test_text_token_pairs_meet_wcag_aa_in_both_themes() -> None:
                     f"= {ratio:.2f}:1 < {AA_NORMAL_TEXT}:1"
                 )
     assert not failures, "WCAG AA contrast failures:\n" + "\n".join(failures)
+
+
+def test_non_text_token_pairs_meet_wcag_aa_in_both_themes() -> None:
+    themes = _theme_tokens(CSS_PATH.read_text(encoding="utf-8"))
+    failures: list[str] = []
+    for theme_name, tokens in themes.items():
+        for description, fg_token, bg_token in NON_TEXT_PAIRS:
+            ratio = contrast_ratio(tokens[fg_token], tokens[bg_token])
+            if ratio < AA_NON_TEXT:
+                failures.append(
+                    f"{theme_name}: {description} ({fg_token} on {bg_token}) "
+                    f"= {ratio:.2f}:1 < {AA_NON_TEXT}:1"
+                )
+    assert not failures, "WCAG non-text contrast failures:\n" + "\n".join(failures)

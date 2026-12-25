@@ -52,6 +52,7 @@ import {
   reconcileStreamTree,
   treeHasStreamOutput,
 } from "./patch";
+import { AnnounceRegion, type Announcement } from "./announce";
 import { TreeView } from "./renderer";
 import { ToastRegion, type ToastItem } from "./toasts";
 import {
@@ -136,6 +137,11 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  // Latest screen-reader announcement per politeness (M1c).
+  const [politeAnnouncement, setPoliteAnnouncement] =
+    useState<Announcement | null>(null);
+  const [assertiveAnnouncement, setAssertiveAnnouncement] =
+    useState<Announcement | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   // Sends whose replies are still outstanding, in send order
@@ -158,6 +164,7 @@ export default function App() {
   const unmountedRef = useRef(false);
   const reconnectTimerRef = useRef<number | undefined>(undefined);
   const toastIdRef = useRef(0);
+  const announceIdRef = useRef(0);
   // Mirror of the rendered tree for synchronous stream-frame
   // application and snapshot reconciliation (M2b step 2): SSE frames
   // and resync fetches race tree/patch replies, so decisions need
@@ -181,6 +188,19 @@ export default function App() {
         return;
       }
       for (const effect of effects) {
+        if (effect.type === "announce") {
+          announceIdRef.current += 1;
+          const announcement = {
+            id: announceIdRef.current,
+            message: effect.message,
+          };
+          if (effect.politeness === "assertive") {
+            setAssertiveAnnouncement(announcement);
+          } else {
+            setPoliteAnnouncement(announcement);
+          }
+          continue;
+        }
         if (effect.type !== "toast") {
           continue;
         }
@@ -724,6 +744,10 @@ export default function App() {
     <main className="zv-shell">
       <ThemeToggle theme={theme} onToggle={toggleTheme} />
       <ToastRegion toasts={toasts} dismiss={dismissToast} />
+      <AnnounceRegion
+        polite={politeAnnouncement}
+        assertive={assertiveAnnouncement}
+      />
       {error !== null && (
         <div className="zv-error" role="alert">
           {error}

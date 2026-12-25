@@ -21,6 +21,11 @@
   --zv-color-surface-raised: #ffffff;
   --zv-color-surface-hover: #eceef2;
   --zv-color-border: #d9dee6;
+  /* Essential control boundaries (inputs, secondary buttons) meet
+     WCAG 1.4.11 non-text contrast >= 3:1 against every surface they
+     sit on (M1c); --zv-color-border stays the soft decorative line
+     for cards/tables, whose content is identifiable without it. */
+  --zv-color-border-strong: #758196;
   --zv-color-text: #16181d;
   --zv-color-text-muted: #5b6472;
   --zv-color-accent: #5b5bd6;
@@ -34,8 +39,21 @@
   --zv-color-danger: #c62f3b;
   --zv-color-danger-hover: #a92531;
   --zv-color-danger-soft: #fae7e9;
-  --zv-color-focus-ring: #8b8bf0;
+  /* Iris accent as the focus ring: 5.37:1 on the page background.
+     The previous #8b8bf0 measured 2.98:1 — below the 3:1 non-text
+     threshold (M1c). Dark keeps #8b8bf0 (6.29:1 there). */
+  --zv-color-focus-ring: #5b5bd6;
   --zv-color-overlay: rgb(16 24 40 / 0.5);
+
+  /* Semantic aliases (M1c, master-plan vocabulary). They resolve
+     through the theme tokens above, so a theme flip re-skins them
+     with everything else; app authors overriding the base tokens
+     get the aliases for free, and may override an alias directly. */
+  --zv-color-canvas: var(--zv-color-bg);
+  --zv-color-layer: var(--zv-color-surface);
+  --zv-color-layer-raised: var(--zv-color-surface-raised);
+  --zv-color-action: var(--zv-color-accent);
+  --zv-color-selection: var(--zv-color-accent-soft);
 
   --zv-shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
   --zv-shadow-md: 0 4px 12px rgb(16 24 40 / 0.1);
@@ -50,17 +68,35 @@
   --zv-font-size-xl: 1.75rem;
   --zv-font-size-2xl: 2.25rem;
 
+  /* 4 px spacing scale (M1c completes the steps). */
   --zv-space-1: 0.25rem;
   --zv-space-2: 0.5rem;
   --zv-space-3: 0.75rem;
   --zv-space-4: 1rem;
+  --zv-space-5: 1.25rem;
   --zv-space-6: 1.5rem;
   --zv-space-8: 2rem;
+  --zv-space-10: 2.5rem;
+  --zv-space-12: 3rem;
 
   --zv-radius-sm: 4px;
   --zv-radius-md: 8px;
   --zv-radius-lg: 12px;
   --zv-radius-full: 999px;
+
+  /* Standard control height: 40 px (M1c). Buttons and single-line
+     inputs never render shorter, whatever the font metrics. */
+  --zv-control-height: 2.5rem;
+
+  /* Motion (M1c, design brief): 90 ms press/feedback, 150 ms state
+     change, 200 ms entrance. Interruptible opacity/transform/
+     colour transitions only; prefers-reduced-motion below removes
+     them all. */
+  --zv-motion-fast: 90ms;
+  --zv-motion-medium: 150ms;
+  --zv-motion-slow: 200ms;
+  --zv-motion-ease: ease;
+  --zv-motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
   --zv-sidebar-width: 16rem;
 }
@@ -71,6 +107,7 @@
   --zv-color-surface-raised: #1e222b;
   --zv-color-surface-hover: #232833;
   --zv-color-border: #2e3441;
+  --zv-color-border-strong: #66738a;
   --zv-color-text: #eef0f4;
   --zv-color-text-muted: #9aa3b2;
   --zv-color-accent: #8b8bf0;
@@ -86,6 +123,14 @@
   --zv-color-danger-soft: #3d1d20;
   --zv-color-focus-ring: #8b8bf0;
   --zv-color-overlay: rgb(0 0 0 / 0.65);
+
+  /* Semantic aliases — same definitions as light; they resolve
+     through the dark base tokens (see the light block). */
+  --zv-color-canvas: var(--zv-color-bg);
+  --zv-color-layer: var(--zv-color-surface);
+  --zv-color-layer-raised: var(--zv-color-surface-raised);
+  --zv-color-action: var(--zv-color-accent);
+  --zv-color-selection: var(--zv-color-accent-soft);
 
   --zv-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --zv-shadow-md: 0 4px 12px rgb(0 0 0 / 0.5);
@@ -103,7 +148,7 @@
 
 body {
   margin: 0;
-  background: var(--zv-color-bg);
+  background: var(--zv-color-canvas);
   color: var(--zv-color-text);
   font-family: var(--zv-font-sans);
   line-height: 1.5;
@@ -128,14 +173,18 @@ body {
   top: var(--zv-space-4);
   right: var(--zv-space-4);
   font: inherit;
-  width: 2.25rem;
-  height: 2.25rem;
-  border: 1px solid var(--zv-color-border);
+  width: var(--zv-control-height);
+  height: var(--zv-control-height);
+  border: 1px solid var(--zv-color-border-strong);
   border-radius: var(--zv-radius-full);
   background: var(--zv-color-surface-raised);
   color: var(--zv-color-text);
   cursor: pointer;
   box-shadow: var(--zv-shadow-sm);
+}
+
+.zv-theme-toggle {
+  transition: background-color var(--zv-motion-fast) var(--zv-motion-ease);
 }
 
 .zv-theme-toggle:hover {
@@ -169,6 +218,7 @@ body {
 .zv-tab-header:focus-visible,
 .zv-tab-panel:focus-visible,
 .zv-form:focus-visible,
+.zv-form-error-summary a:focus-visible,
 .zv-upload:focus-visible {
   outline: 2px solid var(--zv-color-focus-ring);
   outline-offset: 2px;
@@ -241,7 +291,7 @@ body {
   padding: var(--zv-space-4);
   border: 1px solid var(--zv-color-border);
   border-radius: var(--zv-radius-lg);
-  background: var(--zv-color-surface-raised);
+  background: var(--zv-color-layer-raised);
   box-shadow: var(--zv-shadow-sm);
 }
 
@@ -337,6 +387,7 @@ body {
 }
 
 .zv-metric-value {
+  font-variant-numeric: tabular-nums;
   font-size: var(--zv-font-size-2xl);
   font-weight: 700;
   line-height: 1.1;
@@ -384,6 +435,7 @@ body {
   border-collapse: collapse;
   background: var(--zv-color-surface-raised);
   font-size: var(--zv-font-size-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .zv-table th,
@@ -408,13 +460,17 @@ body {
 .zv-button {
   font: inherit;
   max-width: 100%;
+  min-height: var(--zv-control-height);
   padding: var(--zv-space-2) var(--zv-space-4);
-  border: 1px solid var(--zv-color-accent);
+  border: 1px solid var(--zv-color-action);
   border-radius: var(--zv-radius-md);
-  background: var(--zv-color-accent);
+  background: var(--zv-color-action);
   color: var(--zv-color-on-accent);
   cursor: pointer;
   box-shadow: var(--zv-shadow-sm);
+  transition:
+    background-color var(--zv-motion-fast) var(--zv-motion-ease),
+    border-color var(--zv-motion-fast) var(--zv-motion-ease);
 }
 
 .zv-button:hover {
@@ -424,13 +480,28 @@ body {
 
 .zv-button-secondary {
   background: var(--zv-color-surface-raised);
-  border-color: var(--zv-color-border);
+  border-color: var(--zv-color-border-strong);
   color: var(--zv-color-text);
 }
 
 .zv-button-secondary:hover {
   background: var(--zv-color-surface-hover);
-  border-color: var(--zv-color-border);
+  border-color: var(--zv-color-border-strong);
+}
+
+/* Selected list item (M1c): selection fill + accent edge, paired
+   with aria-current in the renderer — never colour alone. */
+.zv-button-selected {
+  background: var(--zv-color-selection);
+  border-color: var(--zv-color-accent);
+  color: var(--zv-color-text);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--zv-color-accent);
+}
+
+.zv-button-selected:hover {
+  background: var(--zv-color-selection);
+  border-color: var(--zv-color-accent-hover);
 }
 
 .zv-button-danger {
@@ -472,10 +543,16 @@ body {
 .zv-select {
   font: inherit;
   padding: var(--zv-space-2) var(--zv-space-3);
-  border: 1px solid var(--zv-color-border);
+  border: 1px solid var(--zv-color-border-strong);
   border-radius: var(--zv-radius-md);
   background: var(--zv-color-surface-raised);
   color: var(--zv-color-text);
+  transition: border-color var(--zv-motion-fast) var(--zv-motion-ease);
+}
+
+.zv-input,
+.zv-select {
+  min-height: var(--zv-control-height);
 }
 
 .zv-input,
@@ -514,6 +591,7 @@ body {
 }
 
 .zv-slider-value {
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--zv-color-text);
 }
@@ -532,7 +610,7 @@ body {
   height: 100%;
   border-radius: var(--zv-radius-full);
   background: var(--zv-color-accent);
-  transition: width 200ms ease;
+  transition: width var(--zv-motion-slow) var(--zv-motion-ease);
 }
 
 .zv-spinner-wrap {
@@ -549,6 +627,20 @@ body {
   border-top-color: var(--zv-color-accent);
   border-radius: var(--zv-radius-full);
   animation: zv-spin 0.8s linear infinite;
+}
+
+@keyframes zv-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--zv-space-2));
+  }
+}
+
+@keyframes zv-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
 }
 
 @keyframes zv-spin {
@@ -569,6 +661,7 @@ body {
 }
 
 .zv-toast {
+  animation: zv-toast-in var(--zv-motion-slow) var(--zv-motion-ease-out);
   display: flex;
   align-items: center;
   gap: var(--zv-space-3);
@@ -617,6 +710,7 @@ body {
 }
 
 .zv-modal {
+  animation: zv-modal-in var(--zv-motion-slow) var(--zv-motion-ease-out);
   width: 100%;
   max-width: 32rem;
   max-height: calc(100vh - 4rem);
@@ -728,7 +822,7 @@ body {
   padding: var(--zv-space-4);
   border: 1px solid var(--zv-color-border);
   border-radius: var(--zv-radius-lg);
-  background: var(--zv-color-surface);
+  background: var(--zv-color-layer);
 }
 
 .zv-main {
@@ -758,6 +852,9 @@ body {
   background: none;
   color: var(--zv-color-text-muted);
   cursor: pointer;
+  transition:
+    color var(--zv-motion-medium) var(--zv-motion-ease),
+    border-color var(--zv-motion-medium) var(--zv-motion-ease);
 }
 
 .zv-tab-header[aria-selected="true"] {
@@ -832,16 +929,122 @@ body {
   border: 0;
 }
 
+/* ---- Alerts, empty states, form summary & dirty (M1c) --------------------- */
+
+.zv-alert {
+  padding: var(--zv-space-3) var(--zv-space-4);
+  border: 1px solid var(--zv-color-accent);
+  border-left: 4px solid var(--zv-color-accent);
+  border-radius: var(--zv-radius-md);
+  background: var(--zv-color-accent-soft);
+  color: var(--zv-color-text);
+}
+
+.zv-alert-success {
+  border-color: var(--zv-color-success);
+  background: var(--zv-color-success-soft);
+}
+
+.zv-alert-warning {
+  border-color: var(--zv-color-warning);
+  background: var(--zv-color-warning-soft);
+}
+
+.zv-alert-error {
+  border-color: var(--zv-color-danger);
+  background: var(--zv-color-danger-soft);
+}
+
+.zv-alert-title {
+  margin: 0 0 var(--zv-space-1);
+  font-weight: 600;
+}
+
+.zv-alert-message {
+  margin: 0;
+}
+
+.zv-empty-state {
+  padding: var(--zv-space-8) var(--zv-space-4);
+  border: 1px dashed var(--zv-color-border-strong);
+  border-radius: var(--zv-radius-lg);
+  background: var(--zv-color-layer);
+  text-align: center;
+}
+
+.zv-empty-state-title {
+  margin: 0;
+  font-size: var(--zv-font-size-lg);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.zv-empty-state-description {
+  margin: var(--zv-space-2) auto 0;
+  max-width: 28rem;
+  color: var(--zv-color-text-muted);
+}
+
+.zv-form-error-summary {
+  padding: var(--zv-space-3) var(--zv-space-4);
+  border: 1px solid var(--zv-color-danger);
+  border-left: 4px solid var(--zv-color-danger);
+  border-radius: var(--zv-radius-md);
+  background: var(--zv-color-danger-soft);
+  color: var(--zv-color-text);
+}
+
+.zv-form-error-summary-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.zv-form-error-summary-list {
+  margin: var(--zv-space-2) 0 0;
+  padding-left: var(--zv-space-5);
+}
+
+.zv-form-error-summary a {
+  color: var(--zv-color-danger);
+}
+
+.zv-form-dirty {
+  display: flex;
+  align-items: center;
+  gap: var(--zv-space-2);
+  margin: 0;
+  font-size: var(--zv-font-size-sm);
+  color: var(--zv-color-text-muted);
+}
+
+.zv-form-dirty-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex-shrink: 0;
+  border-radius: var(--zv-radius-full);
+  background: var(--zv-color-warning);
+}
+
 /* ---- Reduced motion -------------------------------------------------------- */
 
-/* Visitors who ask their OS for reduced motion get no spinner
-   animation and no progress-bar transition (Phase 6 a11y). */
+/* Visitors who ask their OS for reduced motion get no animation or
+   transition at all (Phase 6 spinner/progress; M1c extends this to
+   every motion token consumer). State changes stay visible through
+   labels, contrast and focus — motion is never the only cue. */
 @media (prefers-reduced-motion: reduce) {
-  .zv-spinner {
+  .zv-spinner,
+  .zv-toast,
+  .zv-modal {
     animation: none;
   }
 
-  .zv-progress-bar {
+  .zv-progress-bar,
+  .zv-button,
+  .zv-input,
+  .zv-textarea,
+  .zv-select,
+  .zv-tab-header,
+  .zv-theme-toggle {
     transition: none;
   }
 }

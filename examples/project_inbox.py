@@ -6,10 +6,13 @@ Run it with:
 
 then open http://127.0.0.1:8000. Search filters the seeded project
 list (the search box commits on blur/Enter, like every text input),
-clicking a project opens its detail form, clearing the required name
-and saving shows a deterministic validation error, and a valid save
-shows a success toast. All edits are session-local: every browser
-session edits its own copy of the seeded records.
+clicking a project opens its detail form (the selected project is
+marked in the list), clearing the required name and saving shows a
+deterministic validation error with a form error summary, editing a
+field shows an unsaved-changes indicator, and a valid save shows a
+success toast and alert. A search with no matches shows the empty
+state. All edits are session-local: every browser session edits its
+own copy of the seeded records.
 
 Test fixture: set ``ZOLVANE_INBOX_SAVE_DELAY`` (seconds) in the
 environment to make saves take a repeatable, artificial delay — the
@@ -54,7 +57,9 @@ def inbox(page: ui.Page) -> None:
     matches = [p for p in projects if query.strip().lower() in p["name"].lower()]
 
     if not matches:
-        page.text(f"No projects match {query!r}. Clear the search to see all projects.")
+        page.empty_state(
+            f"No projects match {query!r}.", description="Clear the search to see all projects."
+        )
     for project in matches:
 
         def select(project_id: str = project["id"]) -> None:
@@ -66,6 +71,7 @@ def inbox(page: ui.Page) -> None:
             on_click=select,
             variant="secondary",
             key=f"project-{project['id']}",
+            selected=project["id"] == page.state.get("selected_id"),
         )
 
     selected = next((p for p in projects if p["id"] == page.state.get("selected_id")), None)
@@ -89,7 +95,9 @@ def inbox(page: ui.Page) -> None:
 
     # Field keys carry the record ID so each project's draft is its
     # own stored value; switching projects never mixes drafts.
-    with page.form(on_submit=save, key=f"edit-{selected['id']}"):
+    with page.form(
+        on_submit=save, key=f"edit-{selected['id']}", error_summary=True, dirty_indicator=True
+    ):
         name = page.text_input(
             "Project name",
             value=selected["name"],
@@ -103,4 +111,4 @@ def inbox(page: ui.Page) -> None:
 
     saved_message = page.state.get("saved_message")
     if saved_message:
-        page.text(str(saved_message))
+        page.alert(str(saved_message), variant="success")

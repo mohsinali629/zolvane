@@ -37,6 +37,10 @@ def texts(tree: dict[str, Any]) -> list[str]:
     ]
 
 
+def nodes_of(tree: dict[str, Any], node_type: str) -> list[dict[str, Any]]:
+    return [node for node in walk(tree) if node["type"] == node_type]
+
+
 def find(tree: dict[str, Any], element_id: str) -> dict[str, Any]:
     for node in walk(tree):
         if node.get("id") == element_id:
@@ -61,7 +65,10 @@ def test_search_empty_state_and_recovery() -> None:
             {"type": "event", "element_id": "key-search", "event": "change", "value": "zzz"}
         )
         reply = ws.receive_json()
-        assert any("No projects match 'zzz'" in text for text in texts(reply["tree"]))
+        empty = nodes_of(reply["tree"], "empty_state")
+        assert len(empty) == 1
+        assert empty[0]["props"]["title"] == "No projects match 'zzz'."
+        assert "Clear the search" in empty[0]["props"]["description"]
         ws.send_json({"type": "event", "element_id": "key-search", "event": "change", "value": ""})
         reply = ws.receive_json()
         find(reply["tree"], "key-project-p1")  # list is back
@@ -86,7 +93,18 @@ def test_select_validation_error_then_successful_save() -> None:
         )
         reply = ws.receive_json()
         assert find(reply["tree"], "key-name-p2")["props"]["error"] == "This field is required"
-        assert not any(text.startswith("Saved ") for text in texts(reply["tree"]))
+        assert not nodes_of(reply["tree"], "alert")
+        # The form opted into the error summary (M1c): it lists the
+        # failing field with its label and message.
+        summaries = nodes_of(reply["tree"], "form_error_summary")
+        assert len(summaries) == 1
+        assert summaries[0]["props"]["errors"] == [
+            {
+                "field_id": "key-name-p2",
+                "label": "Project name",
+                "message": "This field is required",
+            }
+        ]
 
         # Valid save: toast effect, saved line, list label updated.
         ws.send_json(
@@ -101,7 +119,12 @@ def test_select_validation_error_then_successful_save() -> None:
         assert reply["effects"] == [
             {"type": "toast", "message": "Project saved.", "variant": "success"}
         ]
-        assert "Saved Field notes v2 (Active)." in texts(reply["tree"])
+        alerts = nodes_of(reply["tree"], "alert")
+        assert [a["props"]["message"] for a in alerts] == ["Saved Field notes v2 (Active)."]
+        assert alerts[0]["props"]["variant"] == "success"
+        # Selection is marked on the list button itself (M1c).
+        assert find(reply["tree"], "key-project-p2")["props"]["selected"] is True
+        assert "selected" not in find(reply["tree"], "key-project-p1")["props"]
         assert find(reply["tree"], "key-project-p2")["props"]["label"] == (
             "Field notes v2 — Active"
         )
@@ -125,7 +148,8 @@ def test_delayed_save_fixture_is_repeatable(monkeypatch: pytest.MonkeyPatch) -> 
         )
         reply = ws.receive_json()
         assert time.monotonic() - start >= 0.3
-        assert "Saved Revenue dashboard (Active)." in texts(reply["tree"])
+        alerts = nodes_of(reply["tree"], "alert")
+        assert "Saved Revenue dashboard (Active)." in [a["props"]["message"] for a in alerts]
 
 
 def test_edits_are_session_local() -> None:

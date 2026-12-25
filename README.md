@@ -28,7 +28,9 @@ pre-built and ships inside the Python package.
 - **A real component library** — layout (row/column/card/grid/sidebar/tabs),
   inputs (text, number, select, checkbox, slider, textarea, file upload),
   data display (table, sortable/paginated dataframe, metrics, built-in
-  bar/line charts), forms with server-side validation, modals, toasts.
+  bar/line charts), forms with server-side validation (error summary
+  and unsaved-changes indicator opt-ins), modals, toasts, inline
+  alerts, empty states, and screen-reader announcements.
 - **Streaming built in** — generator handlers stream token-by-token output
   over SSE into the page; the buffer is server-side session state and
   survives reconnects. Made for AI-style apps.

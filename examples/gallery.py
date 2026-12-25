@@ -96,6 +96,28 @@ def gallery(page: ui.Page) -> None:
     page.text("The progress bar follows the Enthusiasm slider.")
     page.spinner("Loading the next big thing…")
 
+    page.heading("Alerts & empty state", level=2)
+    page.alert("Your changes are saved.", variant="success", title="Saved")
+    page.alert("This record is read-only for your role.", variant="warning")
+    page.empty_state(
+        "No results yet.",
+        description="Run a search and matching records will appear here.",
+    )
+    with page.row():
+        page.button(
+            "Selected item",
+            key="selected-demo",
+            variant="secondary",
+            selected=True,
+            on_click=lambda: page.announce("Selected item is already current."),
+        )
+        page.button(
+            "Announce politely",
+            key="announce-demo",
+            variant="secondary",
+            on_click=lambda: page.announce("Announcement sent to screen readers."),
+        )
+
     page.heading("Data table", level=2)
     page.table(PLANETS)
 

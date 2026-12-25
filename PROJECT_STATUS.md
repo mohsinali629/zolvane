@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b4 published to TestPyPI and install-verified after M2/M3 closed with independent reviewer PASS verdicts; real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (M1c reference experience built locally on top of 0.1.0b4 on TestPyPI; independent review pending; real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1047,6 +1047,32 @@ test-suite and a coverage-pragma comment only).
   **b4 is prepared and verified locally, not published** — upload
   to TestPyPI uses the maintainer's token; real PyPI still needs
   its own explicit go-ahead.
+
+- **M1c — reference experience (2026-12-25, built locally,
+  independent review pending):** design tokens completed (motion
+  90/150/200 ms driving all transitions + modal/toast entrances,
+  removed under `prefers-reduced-motion`; 40 px control height;
+  completed spacing scale; semantic canvas/layer/action/selection
+  aliases; tabular numbers) and two computed contrast failures
+  fixed (light focus ring 2.98:1 → 5.37:1; essential control
+  borders via new `--zv-color-border-strong` ≥ 3.08:1 both themes;
+  text pairs ≥ 4.57:1 — all asserted numerically from the CSS).
+  Additive API for the M0 Inbox gaps: `page.alert`,
+  `page.empty_state`, `page.announce` (capped live-region effect),
+  `page.button(selected=True)` (aria-current; deliberately not a
+  listbox), `page.form(error_summary=True, dirty_indicator=True)`.
+  Inbox uses all of it at 52 logical builder lines (≤ 60 budget);
+  gallery extended. ADR 0015 records deferrals (live search,
+  listbox, adaptive split, Python-visible pending). Also fixed:
+  `NodeView` dropped `onSessionId`, so upload responses could not
+  adopt rotated ids. Suite: pytest **381 passed, 7 skipped**
+  (366 + 15 new); vitest **98 passed** (90 + 8 new);
+  ruff/format/mypy strict/tsc/eslint clean; JS+CSS gzip
+  79,701 + 3,572 = 83,273 B (81.3 KiB ≤ 120 KiB budget). Honest
+  gaps: no browser in the build environment — entrance motion,
+  live-region timing, dirty-indicator layout at 320/390 px and
+  200% text, and border visual weight need Chromium verification;
+  no real screen-reader testing.
 
 ## Test status
 

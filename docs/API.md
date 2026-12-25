@@ -341,6 +341,28 @@ raises `ValueError`. Returns `None`.
 
 Add a horizontal rule separating sections. Returns `None`.
 
+#### `page.alert(message, variant="info", *, title=None, classes=None, style=None)`
+
+Add an inline status alert (M1c): a tree node that stays where the
+builder puts it while it keeps rendering it (a saved confirmation, a
+record warning), unlike the one-shot `page.toast`. `variant` is
+`"info"` (default), `"success"`, `"warning"` or `"error"` (anything
+else raises `ValueError`); `title` adds a bold lead-in line. The
+variant is conveyed by colour and a screen-reader-only label
+("Error:", "Warning:", ...), never by colour alone. `error` renders
+with `role="alert"` (assertive); other variants use `role="status"`
+(polite). An alert present in the first tree is not announced on
+load — live regions announce appearance/change. Returns `None`.
+
+#### `page.empty_state(title, description=None, *, classes=None, style=None)`
+
+Add an empty-state panel (M1c) for a list/search/table with nothing
+to show: a titled, bordered panel instead of a bare paragraph.
+`description` explains how to leave the state; put any action
+button after the panel as a normal element. Renders with
+`role="status"`, so its appearance (e.g. a search matching nothing)
+is announced politely. Returns `None`.
+
 #### `page.metric(label, value, delta=None, *, classes=None, style=None)`
 
 Add a big-number metric with a `label` and an optional `delta`
@@ -472,7 +494,7 @@ held upload bytes are additionally capped by the app's
 
 ### Actions and feedback
 
-#### `page.button(label, on_click, variant="primary", disabled=False, *, key=None, classes=None, style=None, stream_into=None)`
+#### `page.button(label, on_click, variant="primary", disabled=False, *, key=None, classes=None, style=None, stream_into=None, selected=False)`
 
 Add a button. `on_click` is required and must be callable (else
 `TypeError`): a zero-argument sync or coroutine function, or a
@@ -483,7 +505,12 @@ generator functions are not supported and fail at dispatch time).
 `variant` is `"primary"` (default), `"secondary"` or `"danger"`. A
 `disabled` button renders disabled and registers no handler. While
 a click reply is outstanding, the frontend marks the button busy
-(`aria-busy`, disabled, spinner). Returns `None`.
+(`aria-busy`, disabled, spinner). `selected=True` (M1c) marks the
+button as the current item of a list (the record being edited, the
+active filter): selection styling plus `aria-current="true"`.
+Presentation only — selection state stays in `page.state`; this is
+deliberately not a listbox pattern (no arrow-key model, ADR 0015).
+Returns `None`.
 
 #### `page.toast(message, variant="info")`
 
@@ -494,6 +521,21 @@ the `effects` list of the reply that ends the current dispatch (or
 the session-creation reply) and is delivered **exactly once**. At
 most 20 toasts may be queued per session at once; calls beyond the
 cap are dropped silently until the queue drains. Returns `None`.
+
+#### `page.announce(message, politeness="polite")`
+
+Queue a screen-reader announcement (M1c): like `page.toast`, an
+*effect* delivered exactly once with the reply that ends the
+current dispatch — but with no visual presence (a visually hidden
+live region). For outcomes sighted users see from the layout change
+itself ("3 projects found", "Selection cleared"). If the outcome
+deserves a visible message too, prefer `page.toast`/`page.alert`,
+which announce as a side effect; do not announce the same thing
+twice. `politeness` is `"polite"` (default) or `"assertive"`
+(anything else raises `ValueError`). Call from event handlers, not
+unconditionally in the builder (which runs on every render). At
+most 20 announcements may be queued per session at once; extras are
+dropped silently. Returns `None`.
 
 #### `page.progress(value, max=100, *, classes=None, style=None)`
 
@@ -522,7 +564,7 @@ chunks still in the batch window).
 
 ### Forms
 
-#### `page.form(on_submit, *, key=None, classes=None, style=None)`
+#### `page.form(on_submit, *, key=None, classes=None, style=None, error_summary=False, dirty_indicator=False)`
 
 Group inputs into a validated form. Every input built inside the
 `with` block registers as a field of the form. `on_submit` must be
@@ -536,6 +578,16 @@ under the field (`aria-invalid="true"`, `aria-describedby` linking
 the field to its error, `role="alert"`), and `on_submit` is not
 called. When the submit reply lands, keyboard focus moves to the
 first invalid field, or back to the submit button on success.
+`error_summary=True` (M1c) prepends an error summary while fields
+have errors — "There are 2 errors in this form" with one
+focus-moving link per failing field — complementing the per-field
+errors and the focus move; it updates as fields are fixed and
+disappears when the last error clears. `dirty_indicator=True`
+(M1c) shows an "N unsaved change(s)" line while text-like fields
+hold drafts differing from their last server-known value, computed
+in the browser with no event traffic (select/checkbox/slider commit
+immediately and never count; a value the server stored, even on
+failed validation, counts as clean). It does not block navigation.
 Returns a context manager.
 
 ```python

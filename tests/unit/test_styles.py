@@ -103,3 +103,52 @@ def test_small_screen_layout_stretches() -> None:
     css = CSS_PATH.read_text(encoding="utf-8")
     media = css[css.index("@media (max-width: 640px)") :]
     assert "align-items: stretch" in _rule(media, "  .zv-layout")
+
+
+# --- Motion & geometry tokens (M1c) -------------------------------------
+# The design brief's motion scale (90/150/200 ms) lives in tokens, and
+# every component that transitions/animates must be silenced under
+# prefers-reduced-motion. jsdom cannot run media queries, so these pin
+# the CSS contract; the visual proof is a real-browser check.
+
+
+def test_motion_tokens_match_design_brief() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    light = _block(css, r':root,\s*\[data-theme="light"\]\s*\{(.*?)\n\}')
+    assert "--zv-motion-fast: 90ms" in light
+    assert "--zv-motion-medium: 150ms" in light
+    assert "--zv-motion-slow: 200ms" in light
+    assert "--zv-control-height: 2.5rem" in light
+
+
+def test_no_hardcoded_transition_or_animation_durations() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    without_blocks = re.sub(r':root,\s*\[data-theme="light"\]\s*\{.*?\n\}', "", css, flags=re.S)
+    without_blocks = re.sub(r'\[data-theme="dark"\]\s*\{.*?\n\}', "", without_blocks, flags=re.S)
+    # Every transition/animation declaration (multi-line ones joined)
+    # must take its duration from a motion token — the spinner's
+    # continuous rotation is the one deliberate exception.
+    for declaration in re.findall(r"(?:transition|animation):[^;]+;", without_blocks):
+        assert (
+            "var(--zv-motion-" in declaration or "none" in declaration or "zv-spin" in declaration
+        ), f"hardcoded motion duration outside tokens: {declaration.strip()}"
+
+
+def test_reduced_motion_silences_every_motion_consumer() -> None:
+    css = CSS_PATH.read_text(encoding="utf-8")
+    media = css[css.index("@media (prefers-reduced-motion: reduce)") :]
+    for selector in (
+        ".zv-spinner",
+        ".zv-toast",
+        ".zv-modal",
+        ".zv-progress-bar",
+        ".zv-button",
+        ".zv-input",
+        ".zv-textarea",
+        ".zv-select",
+        ".zv-tab-header",
+        ".zv-theme-toggle",
+    ):
+        assert selector in media, f"{selector} not silenced under reduced motion"
+    assert "animation: none" in media
+    assert "transition: none" in media

@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Reference-experience components (M1c):** additive
+  `page.alert(message, variant="info"|"success"|"warning"|"error",
+  title=...)` (persistent inline status; error is `role="alert"`,
+  other variants `role="status"`, variant named for screen
+  readers), `page.empty_state(title, description=...)`
+  (`role="status"` no-results panel), `page.announce(message,
+  politeness="polite"|"assertive")` (one-shot visually hidden
+  live-region effect, capped like toasts), `page.button(...,
+  selected=True)` (selection styling + `aria-current="true"` for
+  list items), and form opt-ins `page.form(...,
+  error_summary=True)` (count + focus-moving link per failing
+  field, derived from the same error state) and
+  `dirty_indicator=True` ("N unsaved change(s)" from text-field
+  drafts, computed in the browser). The Project Inbox example uses
+  all of them; see ADR 0015 for what was deferred (live search,
+  listbox, adaptive split) and why.
+- **Design tokens (M1c):** motion tokens (90/150/200 ms) driving
+  all component transitions and modal/toast entrances, removed
+  under `prefers-reduced-motion`; `--zv-control-height` (40 px
+  minimum for buttons/inputs/selects); completed 4 px spacing
+  scale; semantic colour aliases (`canvas`/`layer`/`action`/
+  `selection`); tabular numbers for metric/table/slider values.
+
+### Changed
+
+- **Contrast fixes (M1c):** the light-theme focus ring is now the
+  iris accent (5.37:1 on the page background; was 2.98:1, below
+  the WCAG 3:1 non-text threshold), and essential control borders
+  (inputs, selects, secondary buttons) use a new
+  `--zv-color-border-strong` token at ≥ 3.08:1 against every
+  surface in both themes. Text pairs remain ≥ 4.57:1. Both are
+  computed from the CSS by the test suite. Existing apps see
+  slightly stronger control borders, a darker light focus ring,
+  40 px minimum control height, and short transitions.
+
 ## [0.1.0b4] - 2026-12-25
 
 M2/M3 release: client patch path-copying, stream batching and

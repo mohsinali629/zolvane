@@ -37,6 +37,8 @@ EXPECTED_TYPES = {
     "progress",
     "spinner",
     "table",
+    "alert",
+    "empty_state",
 }
 
 

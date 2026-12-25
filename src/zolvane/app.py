@@ -113,10 +113,16 @@ Tree = dict[str, Any]
 # calls beyond the cap are dropped until the queue drains (see Page.toast).
 MAX_QUEUED_TOASTS = 20
 
+# Same bound for page.announce() effects (M1c): screen-reader
+# announcements queued beyond the cap are dropped until the queue drains.
+MAX_QUEUED_ANNOUNCEMENTS = 20
+
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _BUTTON_VARIANTS = ("primary", "secondary", "danger")
 _BADGE_VARIANTS = ("info", "success", "warning", "danger", "neutral")
 _TOAST_VARIANTS = ("info", "success", "error")
+_ALERT_VARIANTS = ("info", "success", "warning", "error")
+_ANNOUNCE_POLITENESS = ("polite", "assertive")
 _THEMES = ("system", "light", "dark")
 
 
@@ -197,6 +203,8 @@ class _FormContainer(_Container):
     ) -> None:
         self._page._form_stack.pop()
         super().__exit__(exc_type, exc, tb)
+        if exc_type is None:
+            self._page._insert_error_summary(self._form_id, self._children)
 
 
 class _TabGroupContainer(_Container):
@@ -375,8 +383,44 @@ class Page:
             form_id = self._form_stack[-1]
             full_spec["form"] = form_id
             self._forms[form_id]["fields"].append(element_id)
+            self._forms[form_id]["labels"][element_id] = label
         self._input_specs[element_id] = full_spec
         return current
+
+    def _insert_error_summary(self, form_id: str, children: list[Node]) -> None:
+        """Prepend a form error-summary node when the form opted in (M1c).
+
+        Runs when the ``with page.form(...)`` block exits, the first
+        moment every field (and its label) is known. The summary is
+        derived from the session's current ``form_errors`` — the same
+        errors attached to the fields themselves — so it appears in
+        the reply to a failed submit, updates as fields are fixed,
+        and disappears when the last error clears. The node id is
+        derived from the form id (``<form-id>-error-summary``) rather
+        than allocated positionally, so inserting it never shifts the
+        identity of elements built after the form.
+        """
+        form = self._forms.get(form_id)
+        if form is None or not form.get("error_summary"):
+            return
+        errors = [
+            {
+                "field_id": field_id,
+                "label": form["labels"].get(field_id, field_id),
+                "message": self._session.form_errors[field_id],
+            }
+            for field_id in form["fields"]
+            if field_id in self._session.form_errors
+        ]
+        if errors:
+            children.insert(
+                0,
+                {
+                    "type": "form_error_summary",
+                    "id": f"{form_id}-error-summary",
+                    "props": {"errors": errors},
+                },
+            )
 
     # -- containers -------------------------------------------------------------
 
@@ -549,6 +593,71 @@ class Page:
         _style_props(props, classes, style)
         self._add_node("divider", props)
 
+    def alert(
+        self,
+        message: str,
+        variant: str = "info",
+        *,
+        title: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add an inline status alert (M1c).
+
+        Unlike :meth:`toast` (a one-shot effect), an alert is a tree
+        node: it stays where the builder puts it for as long as the
+        builder keeps rendering it — a saved confirmation, a warning
+        about the record on screen, a persistent error. Variants:
+        ``info`` (default), ``success``, ``warning``, ``error``; the
+        variant is conveyed by colour **and** a screen-reader-only
+        label ("Error:", "Warning:", ...), never by colour alone.
+        ``title`` adds a bold lead-in line above ``message``.
+
+        Screen readers: ``error`` alerts render with ``role="alert"``
+        (assertive — announced when they appear); the other variants
+        use ``role="status"`` (polite). An alert present in the first
+        tree is not announced on load, only when it appears or
+        changes, which is the live-region behaviour you want for a
+        save confirmation. For a message with no visual presence at
+        all, use :meth:`announce`.
+        """
+        if variant not in _ALERT_VARIANTS:
+            raise ValueError(f"alert variant must be one of {_ALERT_VARIANTS}: {variant!r}")
+        props: dict[str, Any] = {"message": message}
+        if variant != "info":
+            props["variant"] = variant
+        if title is not None:
+            props["title"] = title
+        _style_props(props, classes, style)
+        self._add_node("alert", props)
+
+    def empty_state(
+        self,
+        title: str,
+        description: str | None = None,
+        *,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add an empty-state panel (M1c): "nothing here (yet)".
+
+        The designed replacement for a bare ``page.text("No results")``
+        when a list, search or table has nothing to show: a titled,
+        bordered panel that reads as a deliberate state rather than
+        missing content. ``description`` explains how to get out of
+        the state ("Clear the search to see all projects."); put any
+        action button after the panel as a normal element.
+
+        Renders with ``role="status"``, so when the panel appears
+        because a search matched nothing, screen readers announce it
+        politely instead of leaving the user in silence.
+        """
+        props: dict[str, Any] = {"title": title}
+        if description is not None:
+            props["description"] = description
+        _style_props(props, classes, style)
+        self._add_node("empty_state", props)
+
     def metric(
         self,
         label: str,
@@ -633,6 +742,39 @@ class Page:
             return  # cap reached: drop extras silently until the queue drains
         self._session.effects.append({"type": "toast", "message": message, "variant": variant})
 
+    def announce(self, message: str, politeness: str = "polite") -> None:
+        """Queue a screen-reader announcement for the current reply (M1c).
+
+        Like :meth:`toast`, an *effect* delivered exactly once with
+        the reply that ends the current dispatch — but with no visual
+        presence: the frontend puts ``message`` in a visually hidden
+        live region. Use it for outcomes sighted users see from the
+        layout change itself but screen-reader users would otherwise
+        miss: "3 projects found", "Selection cleared", "Draft
+        restored". If the outcome deserves a visible message too,
+        prefer :meth:`toast` or :meth:`alert` (both announce as a
+        side effect) — announcing the same thing twice is worse than
+        once.
+
+        ``politeness`` is ``"polite"`` (default; announced when the
+        screen reader is idle) or ``"assertive"`` (interrupts; keep
+        for failures the user must act on). Call it from event
+        handlers, not unconditionally in the builder — a builder runs
+        on every render, so an unconditional call would announce on
+        every reply. At most :data:`MAX_QUEUED_ANNOUNCEMENTS` may be
+        queued per session at once; extras are dropped silently.
+        """
+        if politeness not in _ANNOUNCE_POLITENESS:
+            raise ValueError(
+                f"announce politeness must be one of {_ANNOUNCE_POLITENESS}: {politeness!r}"
+            )
+        queued = sum(1 for effect in self._session.effects if effect.get("type") == "announce")
+        if queued >= MAX_QUEUED_ANNOUNCEMENTS:
+            return  # cap reached: drop extras silently until the queue drains
+        self._session.effects.append(
+            {"type": "announce", "message": message, "politeness": politeness}
+        )
+
     def progress(
         self,
         value: float,
@@ -678,6 +820,7 @@ class Page:
         classes: str | None = None,
         style: dict[str, Any] | None = None,
         stream_into: str | None = None,
+        selected: bool = False,
     ) -> None:
         """Add a button. ``on_click`` is a zero-argument callable that runs
         on the server when this session's user clicks the button.
@@ -685,6 +828,15 @@ class Page:
         ``variant`` is ``primary`` (default), ``secondary`` or ``danger``.
         ``key`` pins the element's identity (see module docstring).
         A disabled button renders disabled and registers no handler.
+
+        ``selected=True`` (M1c) marks the button as the current item
+        of a list — the record being edited, the active filter: it
+        renders with the selection styling and ``aria-current="true"``
+        so the state is visible and announced, not conveyed by the
+        detail pane alone. It is presentation only; selection state
+        stays in ``page.state`` and the click handler is unchanged.
+        This is deliberately not a listbox pattern (no arrow-key
+        model) — see ADR 0015.
 
         Phase 4 handler kinds: ``on_click`` may also be a **coroutine
         function** (awaited by the server's async dispatch) or a
@@ -708,6 +860,8 @@ class Page:
             props["variant"] = variant
         if disabled:
             props["disabled"] = True
+        if selected:
+            props["selected"] = True
         _style_props(props, classes, style)
         if disabled:
             self._add_node("button", props, key=key)
@@ -996,6 +1150,8 @@ class Page:
         key: str | None = None,
         classes: str | None = None,
         style: dict[str, Any] | None = None,
+        error_summary: bool = False,
+        dirty_indicator: bool = False,
     ) -> _FormContainer:
         """Group inputs into a validated form::
 
@@ -1008,14 +1164,41 @@ class Page:
         the field values from the input methods' return values captured
         by the builder closure (the usual Zolvane idiom) or from
         ``page.state``.
+
+        ``error_summary=True`` (M1c) prepends an error summary to the
+        form whenever fields have validation errors: "There are 2
+        errors in this form" with one link per failing field (label +
+        message) that moves focus to the field. It complements, and
+        does not replace, the per-field errors and the M1a focus move
+        to the first invalid field after a failed submit — the
+        summary is the overview a long form needs. It is derived
+        from the same error state, so it updates as fields are fixed
+        and disappears when the last error clears.
+
+        ``dirty_indicator=True`` (M1c) shows an "N unsaved change(s)"
+        line at the end of the form while text-like fields hold
+        drafts that differ from their last server-known value. It is
+        computed in the browser from the drafts themselves (no event
+        traffic): select/checkbox/slider commit immediately, so they
+        never count as dirty, and a field whose submitted value the
+        server stored — even on a failed validation — counts as
+        clean. It tells the user edits are pending; it does not
+        block navigation or selection changes (see ADR 0015).
         """
         if not callable(on_submit):
             raise TypeError("on_submit must be callable")
         props: dict[str, Any] = {}
+        if dirty_indicator:
+            props["dirty_indicator"] = True
         _style_props(props, classes, style)
         node = self._add_node("form", props, key=key, container=True)
         form_id = str(node["id"])
-        self._forms[form_id] = {"fields": [], "on_submit": on_submit}
+        self._forms[form_id] = {
+            "fields": [],
+            "labels": {},
+            "on_submit": on_submit,
+            "error_summary": error_summary,
+        }
         return _FormContainer(self, node["children"], form_id)
 
     def submit_button(

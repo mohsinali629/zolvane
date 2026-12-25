@@ -315,6 +315,17 @@ app = ui.App(title="Reports", theme="dark")
 lets a visitor override it; their choice is stored in the browser and
 wins on later visits.
 
+The tokens include the iris accent pair, semantic aliases
+(`--zv-color-canvas`, `--zv-color-layer`, `--zv-color-action`,
+`--zv-color-selection`), a 4 px spacing scale, 4/8/12 px radii, a
+40 px standard control height, and motion tokens (90 ms feedback,
+150 ms state change, 200 ms entrance). Transitions use the motion
+tokens and are removed entirely under `prefers-reduced-motion`.
+Text token pairs meet WCAG AA contrast (≥ 4.5:1) in both themes,
+and essential non-text boundaries (focus ring, control borders)
+meet ≥ 3:1 — both are computed from the CSS by the test suite, not
+asserted by eye.
+
 ### Forms and validation
 
 `page.form(...)` groups inputs into a validated form. Inputs inside
@@ -351,6 +362,13 @@ first invalid field (back to the submit button on success). After
 a failed submit, editing a field re-validates that field so errors
 clear as the user fixes them. Before any submit attempt, editing a
 field never produces an error.
+
+For longer forms, `page.form(..., error_summary=True)` adds an
+error summary above the fields while any field has an error — a
+count plus one link per failing field that moves focus to it — and
+`dirty_indicator=True` shows an "N unsaved change(s)" line while
+text fields hold unsubmitted drafts. Both are opt-in; the Inbox
+example (`examples/project_inbox.py`) uses both.
 
 `ui.validators` provides `required()`, `min_length(n)`,
 `max_length(n)`, `email()` and `number_range(min, max)`; a validator
@@ -439,11 +457,25 @@ to the same buffer. Buffers are capped per key by
 `max_stream_chars`, and concurrent streams per session by
 `max_concurrent_streams`.
 
-### Feedback: toasts, modals, progress
+### Feedback: toasts, alerts, announcements, modals, progress
 
 `page.toast(message, variant=...)` queues a one-shot notification
 (`info` / `success` / `error`) delivered with the current reply,
-exactly once. `page.modal(modal_id, title)` is a container whose
+exactly once. `page.alert(message, variant=..., title=...)` is the
+persistent counterpart: an inline status panel (`info` / `success`
+/ `warning` / `error`) that stays until the builder stops rendering
+it — a saved confirmation or a record warning. When a list or
+search has nothing to show, `page.empty_state(title,
+description=...)` renders a designed "nothing here" panel instead
+of a bare paragraph, and its appearance is announced to screen
+readers. For an outcome sighted users see from the layout change
+itself but screen-reader users would miss ("3 projects found"),
+`page.announce(message)` queues a visually hidden live-region
+announcement from a handler; if the outcome deserves a visible
+message too, the toast/alert already announces, so do not do both.
+A list item that is currently selected can say so:
+`page.button(..., selected=True)` renders the selection styling
+with `aria-current="true"`. `page.modal(modal_id, title)` is a container whose
 visibility is framework state, flipped with `page.open_modal(id)` /
 `page.close_modal(id)` — typically from button handlers; the built-in
 close button, a backdrop click and Escape also close it, and focus
