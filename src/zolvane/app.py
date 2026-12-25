@@ -333,6 +333,109 @@ _ALERT_VARIANTS = ("info", "success", "warning", "error")
 _ANNOUNCE_POLITENESS = ("polite", "assertive")
 _THEMES = ("system", "light", "dark")
 
+# M4 components (ADR 0018): a radio option is a plain string (label
+# and value in one, exactly like ``select``) or a mapping with
+# ``value`` plus optional ``label`` / ``disabled``. A menu item is a
+# ``(label, handler)`` tuple or a mapping with ``label`` /
+# ``on_click`` plus optional ``disabled`` / ``danger``.
+RadioOption = str | Mapping[str, Any]
+MenuItem = tuple[str, EventHandler] | Mapping[str, Any]
+
+
+def _normalize_radio_options(options: list[RadioOption]) -> list[dict[str, Any]]:
+    """Validate radio options into ``{label, value, disabled?}`` dicts."""
+    if not isinstance(options, list) or not options:
+        raise ValueError("radio_group options must be a non-empty list")
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for option in options:
+        label: Any
+        value: Any
+        disabled: Any
+        if isinstance(option, str):
+            label = value = option
+            disabled = False
+        elif isinstance(option, Mapping):
+            unknown = set(option) - {"label", "value", "disabled"}
+            if unknown:
+                raise ValueError(
+                    f"radio_group option keys must be label/value/disabled: {sorted(unknown)}"
+                )
+            value = option.get("value")
+            label = option.get("label", value)
+            disabled = option.get("disabled", False)
+            if not isinstance(value, str) or not value:
+                raise TypeError("radio_group option 'value' must be a non-empty string")
+            if not isinstance(label, str) or not label:
+                raise TypeError("radio_group option 'label' must be a non-empty string")
+            if not isinstance(disabled, bool):
+                raise TypeError("radio_group option 'disabled' must be a bool")
+        else:
+            raise TypeError(
+                "radio_group options must be strings or mappings with value/label/disabled"
+            )
+        if value in seen:
+            raise ValueError(f"radio_group option values must be unique: {value!r} repeats")
+        seen.add(value)
+        entry: dict[str, Any] = {"label": label, "value": value}
+        if disabled:
+            entry["disabled"] = True
+        normalized.append(entry)
+    return normalized
+
+
+def _normalize_menu_items(
+    items: list[MenuItem],
+) -> list[tuple[dict[str, Any], EventHandler | None]]:
+    """Validate menu items into ``(props, handler-or-None)`` pairs.
+
+    A disabled item keeps no handler: it renders in the tree (so the
+    menu reads complete) but a crafted click on its id finds nothing
+    to dispatch, exactly like a disabled button.
+    """
+    if not isinstance(items, list) or not items:
+        raise ValueError("menu items must be a non-empty list")
+    normalized: list[tuple[dict[str, Any], EventHandler | None]] = []
+    for item in items:
+        label: Any
+        handler: Any
+        danger: Any = False
+        disabled: Any = False
+        if isinstance(item, tuple):
+            if len(item) != 2:
+                raise ValueError("menu item tuples must be (label, handler)")
+            label, handler = item
+        elif isinstance(item, Mapping):
+            unknown = set(item) - {"label", "on_click", "handler", "disabled", "danger"}
+            if unknown:
+                raise ValueError(
+                    f"menu item keys must be label/on_click/disabled/danger: {sorted(unknown)}"
+                )
+            label = item.get("label")
+            handler = item.get("on_click", item.get("handler"))
+            disabled = item.get("disabled", False)
+            danger = item.get("danger", False)
+            if not isinstance(disabled, bool) or not isinstance(danger, bool):
+                raise TypeError("menu item 'disabled'/'danger' must be bools")
+        else:
+            raise TypeError("menu items must be (label, handler) tuples or mappings")
+        if not isinstance(label, str) or not label:
+            raise TypeError("menu item 'label' must be a non-empty string")
+        if not callable(handler):
+            raise TypeError(f"menu item {label!r} handler must be callable")
+        if inspect.isgeneratorfunction(handler) or inspect.isasyncgenfunction(handler):
+            raise ValueError(
+                "menu item handlers must be plain or coroutine functions; "
+                "generator streaming is button-only (stream_into=...)"
+            )
+        props: dict[str, Any] = {"label": label}
+        if disabled:
+            props["disabled"] = True
+        if danger:
+            props["danger"] = True
+        normalized.append((props, None if disabled else handler))
+    return normalized
+
 
 def _style_props(
     props: dict[str, Any],
@@ -1181,6 +1284,81 @@ class Page:
             if stream_into is not None:
                 self._stream_targets[element_id] = stream_into
 
+    def menu(
+        self,
+        label: str,
+        items: list[MenuItem],
+        variant: str = "secondary",
+        disabled: bool = False,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        """Add a menu button (M4, ADR 0018): a button opening a menu::
+
+            page.menu("Actions", [
+                ("Rename", rename),
+                {"label": "Delete", "on_click": delete, "danger": True},
+                {"label": "Archive", "on_click": archive, "disabled": True},
+            ])
+
+        Items are ``(label, handler)`` tuples or mappings with
+        ``label`` / ``on_click`` and optional ``disabled`` /
+        ``danger``. Handlers are zero-argument plain or coroutine
+        functions (generator streaming stays button-only). The
+        frontend follows the APG menu-button pattern: the button
+        carries ``aria-haspopup="menu"`` / ``aria-expanded``;
+        ArrowDown/ArrowUp open to the first/last enabled item;
+        arrows cycle, Home/End jump, printable keys typeahead,
+        Escape closes and refocuses the button, Tab closes and
+        moves on, click-outside closes, and activating an item
+        dispatches its handler, closes, and refocuses the button.
+
+        Dispatch safety: each item is a real child node of the menu
+        node with its own derived id (``<menu-id>-item-<index>``)
+        and a registered ``click`` handler, so the Phase 8
+        rendered-tree check covers menu items exactly like buttons
+        — a menu sink-built inside a closed modal or inactive tab
+        cannot be invoked by a crafted client. A ``disabled`` item
+        (or a disabled menu) registers no handler at all. Open /
+        closed state is frontend-local; it is not session state and
+        a re-render never reopens a menu the user closed.
+        """
+        if variant not in _BUTTON_VARIANTS:
+            raise ValueError(f"menu variant must be one of {_BUTTON_VARIANTS}: {variant!r}")
+        normalized = _normalize_menu_items(items)
+        props: dict[str, Any] = {"label": label}
+        if variant != "secondary":
+            props["variant"] = variant
+        if disabled:
+            props["disabled"] = True
+        _style_props(props, classes, style)
+        node = self._add_node("menu", props, key=key, container=True)
+        menu_id = str(node["id"])
+        # The menu button itself takes no click handler: opening is
+        # frontend-local. It is still registered as an element so
+        # its type is known; a crafted click finds no handler.
+        self._elements[menu_id] = "menu"
+        self._handlers[menu_id] = {}
+        for index, (item_props, handler) in enumerate(normalized):
+            item_id = f"{menu_id}-item-{index}"
+            if key is not None:
+                # Reserve the derived key so a later explicit
+                # key="<menu-key>-item-<index>" raises the usual
+                # duplicate-key error instead of colliding silently.
+                derived_key = f"{self._scoped_key(key)}-item-{index}"
+                if derived_key in self._keys:
+                    raise ValueError(
+                        f"duplicate key {derived_key!r} in one render; keys must be unique"
+                    )
+                self._keys.add(derived_key)
+            node["children"].append({"type": "menu_item", "id": item_id, "props": item_props})
+            self._elements[item_id] = "menu_item"
+            self._handlers[item_id] = (
+                {"click": handler} if handler is not None and not disabled else {}
+            )
+
     # -- inputs -----------------------------------------------------------------------
     #
     # All inputs follow the frozen text_input model: the method returns the
@@ -1384,6 +1562,132 @@ class Page:
         )
         return bool(result)
 
+    def radio_group(
+        self,
+        label: str,
+        options: list[RadioOption],
+        value: str | None = None,
+        on_change: EventHandler | None = None,
+        disabled: bool = False,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
+        help: str | None = None,
+    ) -> str:
+        """Add a radio group and return the selected option's value (M4).
+
+        The single-choice input for a small, visible set of options
+        (``select`` stays the compact dropdown for longer lists).
+        ``options`` mirrors :meth:`select`: plain strings, or
+        mappings ``{"value": ..., "label": ..., "disabled": ...}``
+        when an option needs a different label or is unavailable.
+        ``value`` defaults to the first enabled option and must be
+        one of the option values. Changes commit **immediately**;
+        the server rejects values outside the options and values of
+        disabled options, and a stored value that falls out of the
+        options resets to the default (the :meth:`select` rule).
+
+        Accessibility (APG radio pattern, ADR 0018): the group
+        renders ``role="radiogroup"`` labelled by ``label``, with
+        ``help`` / validation error linked via
+        ``aria-describedby`` and ``aria-invalid`` on the group.
+        Exactly one option is the tab stop (roving tabindex, on the
+        checked option); Arrow keys move **and select** (wrapping,
+        skipping disabled options, RTL-aware horizontally),
+        Home/End jump to the first/last enabled option, and Space
+        selects the focused option. Inside a :meth:`form` it is a
+        field like ``select``: its value is collected on submit,
+        ``validate=`` runs, and errors attach to the group.
+        ``disabled=True`` disables the whole group and the server
+        rejects change events targeting it.
+        """
+        normalized = _normalize_radio_options(options)
+        values = [str(option["value"]) for option in normalized]
+        enabled_values = [str(o["value"]) for o in normalized if not o.get("disabled")]
+        if value is None:
+            if not enabled_values:
+                raise ValueError(
+                    "radio_group needs at least one enabled option, or an explicit value="
+                )
+            default = enabled_values[0]
+        else:
+            if value not in values:
+                raise ValueError(f"radio_group value {value!r} is not one of the options")
+            default = value
+        extra: dict[str, Any] = {"options": normalized}
+        if disabled:
+            extra["disabled"] = True
+        if help is not None:
+            extra["help"] = help
+        spec: dict[str, Any] = {
+            "options": values,
+            "disabled_options": [v for v in values if v not in enabled_values],
+        }
+        if disabled:
+            spec["disabled"] = True
+        result = self._add_input(
+            "radio_group",
+            label,
+            default,
+            on_change,
+            spec,
+            extra,
+            key=key,
+            classes=classes,
+            style=style,
+            validate=validate,
+            sanitize=lambda stored: stored if stored in values else default,
+        )
+        return str(result)
+
+    def switch(
+        self,
+        label: str,
+        value: bool = False,
+        on_change: EventHandler | None = None,
+        disabled: bool = False,
+        *,
+        key: str | None = None,
+        classes: str | None = None,
+        style: dict[str, Any] | None = None,
+        validate: Validator | None = None,
+        help: str | None = None,
+    ) -> bool:
+        """Add a switch and return its current on/off state (M4).
+
+        The immediate-effect boolean: use a switch when toggling
+        takes effect right away (notifications on/off), a
+        :meth:`checkbox` when the value is one field among many in
+        a form being filled in. Renders ``role="switch"`` with
+        ``aria-checked``; Space/Enter (or click) toggles and
+        commits **immediately**, like ``checkbox``. Inside a
+        :meth:`form` it is a field like ``checkbox`` — collected
+        on submit, ``validate=`` supported — and ``help`` /
+        validation errors are linked via ``aria-describedby`` /
+        ``aria-invalid``. ``disabled=True`` renders it disabled
+        and the server rejects change events targeting it.
+        """
+        extra: dict[str, Any] = {}
+        if disabled:
+            extra["disabled"] = True
+        if help is not None:
+            extra["help"] = help
+        result = self._add_input(
+            "switch",
+            label,
+            bool(value),
+            on_change,
+            {"disabled": True} if disabled else {},
+            extra,
+            key=key,
+            classes=classes,
+            style=style,
+            validate=validate,
+        )
+        return bool(result)
+
     def slider(
         self,
         label: str,
@@ -1490,9 +1794,10 @@ class Page:
         line at the end of the form while text-like fields hold
         drafts that differ from their last server-known value. It is
         computed in the browser from the drafts themselves (no event
-        traffic): select/checkbox/slider commit immediately, so they
-        never count as dirty, and a field whose submitted value the
-        server stored — even on a failed validation — counts as
+        traffic): select/checkbox/radio/switch/slider commit
+        immediately, so they never count as dirty, and a field whose
+        submitted value the server stored — even on a failed
+        validation — counts as
         clean. It tells the user edits are pending; it does not
         block navigation or selection changes (see ADR 0015).
         """

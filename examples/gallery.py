@@ -97,6 +97,39 @@ def gallery(page: ui.Page) -> None:
         f"Bio: {bio or '—'} Subscribed: {subscribe}."
     )
 
+    page.heading("Choice controls & menu", level=2)
+    page.text(
+        "Radio group (arrows move and select), switch (immediate-effect "
+        "boolean) and a menu button — try them with the keyboard: "
+        "arrows, Home/End, typeahead in the menu, Escape to close."
+    )
+    plan = page.radio_group(
+        "Plan",
+        [
+            "Free",
+            {"value": "pro", "label": "Pro"},
+            {"value": "ent", "label": "Enterprise", "disabled": True},
+        ],
+        key="plan",
+        help="Enterprise is not available on this workspace yet.",
+    )
+    notifications = page.switch("Notifications", value=True, key="notifications")
+    with page.row():
+        page.menu(
+            "Actions",
+            [
+                ("Rename", lambda: page.toast("Rename chosen.")),
+                {"label": "Archive", "on_click": lambda: page.toast("Archived."), "disabled": True},
+                {
+                    "label": "Delete",
+                    "on_click": lambda: page.toast("Delete chosen.", variant="error"),
+                    "danger": True,
+                },
+            ],
+            key="actions",
+        )
+    page.text(f"Plan: {plan}. Notifications: {'on' if notifications else 'off'}.")
+
     page.heading("Progress & spinner", level=2)
     page.progress(level, max=100)
     page.text("The progress bar follows the Enthusiasm slider.")

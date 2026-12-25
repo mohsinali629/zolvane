@@ -47,8 +47,9 @@ coroutine function (awaited), or — for `button` only, with
 
 **Commit semantics** for inputs: a *change* event stores the new
 value, re-renders, runs `on_change`, re-renders again, and replies.
-Text-like inputs commit on blur/Enter; `select` and `checkbox`
-commit immediately; `slider` commits during a drag are coalesced
+Text-like inputs commit on blur/Enter; `select`, `checkbox`,
+`radio_group` and `switch` commit immediately; `slider` commits
+during a drag are coalesced
 by the frontend (Phase 9: at most one event per 100 ms, with the
 final value flushed on release). See the table in
 [GUIDE.md](GUIDE.md#inputs-and-the-return-value-model).
@@ -527,6 +528,39 @@ option; the server rejects values not in `options`.
 Add a checkbox and return its current checked state as a `bool`.
 Changes commit **immediately** when the box is toggled.
 
+#### `page.radio_group(label, options, value=None, on_change=None, disabled=False, *, key=None, classes=None, style=None, validate=None, help=None)`
+
+Add a radio group (M4) and return the selected option's value as a
+`str`. The single-choice input for a small, visible set of options
+(`select` stays the compact dropdown). `options` mirrors
+`select`: plain strings, or mappings `{"value": ..., "label": ...,
+"disabled": ...}`; values must be unique. `value` defaults to the
+first enabled option and must be one of the option values.
+Changes commit **immediately**; the server rejects values outside
+the options and values of disabled options, and a stored value
+that falls out of the options resets to the default. Keyboard
+(APG radio pattern): one tab stop on the checked option, Arrow
+keys move and select (wrapping, skipping disabled), Home/End
+jump, Space selects the focused option. `help=` text and
+validation errors are linked via `aria-describedby` with
+`aria-invalid` on the group. Inside a form it is a field like
+`select` (collected on submit, `validate=` runs). `disabled=True`
+disables the group and the server rejects change events
+targeting it.
+
+#### `page.switch(label, value=False, on_change=None, disabled=False, *, key=None, classes=None, style=None, validate=None, help=None)`
+
+Add a switch (M4) and return its current on/off state as a
+`bool`. The immediate-effect boolean — use it when toggling takes
+effect right away (notifications on/off), `checkbox` when the
+value is one field among many in a form being filled in. Renders
+`role="switch"` with `aria-checked`; Space/Enter/click toggles
+and commits **immediately**, like `checkbox`. Inside a form it is
+a field like `checkbox` (collected on submit, `validate=`
+supported); `help=`/errors link via `aria-describedby` /
+`aria-invalid`. `disabled=True` renders it disabled and the
+server rejects change events targeting it.
+
 #### `page.slider(label, min=0, max=100, value=None, on_change=None, *, key=None, classes=None, style=None)`
 
 Add a range slider and return its current value as a number.
@@ -572,6 +606,33 @@ active filter): selection styling plus `aria-current="true"`.
 Presentation only — selection state stays in `page.state`; this is
 deliberately not a listbox pattern (no arrow-key model, ADR 0015).
 Returns `None`.
+
+#### `page.menu(label, items, variant="secondary", disabled=False, *, key=None, classes=None, style=None)`
+
+Add a menu button (M4): a button opening a menu of actions.
+`items` is a non-empty list of `(label, handler)` tuples or
+mappings `{"label": ..., "on_click": ..., "disabled": ...,
+"danger": ...}`. Handlers are zero-argument plain or coroutine
+functions (generator streaming is button-only). Keyboard (APG
+menu button): click/Enter/Space opens focusing the first enabled
+item, ArrowDown/ArrowUp open to first/last enabled; inside the
+menu arrows cycle skipping disabled items, Home/End jump,
+printable keys typeahead, Escape closes and refocuses the
+button, Tab closes and moves focus on, click-outside closes, and
+activating an item dispatches its handler, closes, and refocuses
+the button. Each item is a real tree node with its own id, so
+dispatch's rendered-tree check covers menu items exactly like
+buttons; a disabled item (or disabled menu) registers no handler.
+Open/closed state is frontend-local, never session state.
+`variant` behaves as on `page.button` (default `"secondary"`).
+Returns `None`.
+
+```python
+page.menu("Actions", [
+    ("Rename", rename),
+    {"label": "Delete", "on_click": delete, "danger": True},
+])
+```
 
 #### `page.toast(message, variant="info")`
 

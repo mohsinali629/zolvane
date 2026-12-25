@@ -162,9 +162,9 @@ or from Python, `app.run_desktop(title="Counter", width=1100,
 height=760)`. Runnable:
 [examples/desktop_counter.py](../examples/desktop_counter.py).
 Status, honestly: the gate and lifecycle are tested against the
-real loopback server with a fake webview; a real window has **not**
-been verified on Windows/macOS/Linux yet — see
-[SUPPORT.md](SUPPORT.md).
+real loopback server with a fake webview, and a real window is
+verified on Windows (2026-12-25); macOS/Linux are unverified —
+see [SUPPORT.md](SUPPORT.md).
 
 ## One-change branding
 
@@ -184,3 +184,47 @@ Runnable: [examples/gallery.py](../examples/gallery.py) brands
 itself teal/rounded. `accent_dark=` overrides the derived
 dark-theme accent; `radius` is `sharp`/`rounded`/`pill`; `density`
 is `compact`/`comfortable`/`touch` (36/40/44 px controls).
+
+## Settings: radio, switch, and an actions menu
+
+The M4 choice controls (ADR 0018) in their natural habitat: a
+settings card where the radio picks one visible option, the
+switch takes effect immediately, and secondary actions collapse
+into a menu instead of a row of buttons.
+
+```python
+import zolvane as ui
+
+app = ui.App(title="Settings")
+
+
+@app.page("/")
+def settings(page: ui.Page) -> None:
+    with page.card(title="Workspace"):
+        plan = page.radio_group(
+            "Plan",
+            ["Free", {"value": "pro", "label": "Pro"},
+             {"value": "ent", "label": "Enterprise", "disabled": True}],
+            key="plan",
+            help="Enterprise is not available on this workspace yet.",
+        )
+        notify = page.switch("Email notifications", value=True, key="notify")
+        with page.row():
+            page.menu("Actions", [
+                ("Rename workspace", lambda: page.toast("Rename chosen.")),
+                {"label": "Archive", "on_click": lambda: page.toast("Archived."),
+                 "disabled": True},
+                {"label": "Delete workspace",
+                 "on_click": lambda: page.toast("Delete chosen.", variant="error"),
+                 "danger": True},
+            ], key="actions")
+        page.text(f"Plan: {plan}. Notifications: {'on' if notify else 'off'}.")
+```
+
+Rules of thumb: radio for a small set the user should see all at
+once, `select` for longer lists; switch when toggling takes
+effect immediately, `checkbox` for a field inside a form being
+filled in (both are form fields when you need them to be); menu
+for secondary actions, a plain `button` for the primary one.
+Runnable: [examples/gallery.py](../examples/gallery.py),
+"Choice controls & menu".

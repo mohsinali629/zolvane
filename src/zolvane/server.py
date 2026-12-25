@@ -236,7 +236,17 @@ _EVENT_KINDS = ("click", "change", "close", "submit")
 
 # Element types that accept "change" events.
 _INPUT_TYPES = frozenset(
-    {"text_input", "textarea", "number_input", "select", "checkbox", "slider", "file_upload"}
+    {
+        "text_input",
+        "textarea",
+        "number_input",
+        "select",
+        "checkbox",
+        "radio_group",
+        "switch",
+        "slider",
+        "file_upload",
+    }
 )
 
 # A callback that starts a generator handler streaming in the background:
@@ -728,7 +738,7 @@ def coerce_change_value(session: Session, message: EventMessage, element_type: s
         if value.is_integer() and float(low).is_integer() and float(high).is_integer():
             return int(value)
         return value
-    if element_type == "checkbox":
+    if element_type in ("checkbox", "switch"):
         if raw == "true":
             return True
         if raw == "false":
@@ -736,10 +746,16 @@ def coerce_change_value(session: Session, message: EventMessage, element_type: s
         raise DispatchError(
             f"element {message.element_id!r} expects 'true' or 'false', got {raw!r}"
         )
-    if element_type == "select":
+    if element_type in ("select", "radio_group"):
         options = spec.get("options", [])
         if raw not in options:
             raise DispatchError(f"value {raw!r} is not an option of element {message.element_id!r}")
+        if raw in spec.get("disabled_options", []):
+            # A disabled radio option renders in the tree but must
+            # not be selectable by a crafted client (ADR 0018).
+            raise DispatchError(
+                f"value {raw!r} is a disabled option of element {message.element_id!r}"
+            )
         return raw
     raise DispatchError(f"element {message.element_id!r} does not accept 'change' events")
 

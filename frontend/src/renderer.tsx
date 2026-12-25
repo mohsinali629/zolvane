@@ -46,6 +46,14 @@
  * failing field), button `selected` (selection styling +
  * aria-current), and the form dirty indicator (text-like drafts
  * report dirty state up to FormNode; no event traffic).
+ *
+ * M4 component nodes (ADR 0018): `radio_group` (APG radio pattern —
+ * roving tab stop, arrows move and select), `switch`
+ * (role="switch", Space/Enter toggles) and `menu`/`menu_item`
+ * (APG menu button; items are real child nodes so dispatch's
+ * rendered-tree check covers them; open state is frontend-local).
+ * Radio/switch commit immediately like select/checkbox and expose
+ * their value via `data-zv-value` for form-submit collection.
  */
 
 import {
@@ -56,6 +64,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import {
+  firstEnabledIndex,
+  lastEnabledIndex,
+  menuKeyAction,
+  radioKeyAction,
+  typeaheadIndex,
+} from "./keyboard";
 import type { ClientEventMessage, SendEvent, UINode, UITree } from "./types";
 
 export function eventMessageFor(
@@ -209,6 +224,35 @@ function FieldError({ node, error }: { node: UINode; error: string }) {
       {error}
     </p>
   );
+}
+
+/** A field's help text (M4 radio/switch), if the author gave one. */
+function helpOf(node: UINode): string | undefined {
+  const help = node.props.help;
+  return typeof help === "string" && help ? help : undefined;
+}
+
+function FieldHelp({ node, help }: { node: UINode; help: string }) {
+  return (
+    <p className="zv-field-help" id={`${node.id}-help`}>
+      {help}
+    </p>
+  );
+}
+
+/** aria-describedby value linking a field to its help and/or error. */
+function describedByFor(
+  node: UINode,
+  error: string | undefined,
+): string | undefined {
+  const ids: string[] = [];
+  if (helpOf(node)) {
+    ids.push(`${node.id}-help`);
+  }
+  if (error) {
+    ids.push(errorIdFor(node));
+  }
+  return ids.length > 0 ? ids.join(" ") : undefined;
 }
 
 /** A text-like input with a local draft; commits per the commit model. */
@@ -367,6 +411,432 @@ function CheckboxNode({ node, send }: { node: UINode; send: SendEvent }) {
       </label>
       {error && <FieldError node={node} error={error} />}
     </>
+  );
+}
+
+interface RadioOptionView {
+  label: string;
+  value: string;
+  disabled: boolean;
+}
+
+function radioOptionsOf(node: UINode): RadioOptionView[] {
+  if (!Array.isArray(node.props.options)) {
+    return [];
+  }
+  const options: RadioOptionView[] = [];
+  for (const raw of node.props.options) {
+    if (typeof raw === "string") {
+      options.push({ label: raw, value: raw, disabled: false });
+    } else if (typeof raw === "object" && raw !== null) {
+      const entry = raw as {
+        label?: unknown;
+        value?: unknown;
+        disabled?: unknown;
+      };
+      if (typeof entry.value === "string") {
+        options.push({
+          label: typeof entry.label === "string" ? entry.label : entry.value,
+          value: entry.value,
+          disabled: entry.disabled === true,
+        });
+      }
+    }
+  }
+  return options;
+}
+
+/**
+ * Radio group (M4, ADR 0018): the APG radio pattern. The server
+ * value is authoritative (aria-checked follows the tree); focus is
+ * local. Exactly one enabled option is the tab stop — the checked
+ * one, or the focused one while arrowing. Arrows move and select
+ * in one gesture (the APG radio model, unlike manual-activation
+ * tabs), wrapping and skipping disabled options; Home/End jump;
+ * Space selects the focused option. A change is sent at most once
+ * per target value until the server's reply lands, so the native
+ * button activation that follows a handled Space cannot double-send.
+ */
+function RadioGroupNode({ node, send }: { node: UINode; send: SendEvent }) {
+  const options = radioOptionsOf(node);
+  const serverValue = stringProp(node, "value");
+  const groupDisabled = boolProp(node, "disabled");
+  const navigable = options.map((option) => ({
+    disabled: groupDisabled || option.disabled,
+  }));
+  const checkedIndex = options.findIndex(
+    (option) => option.value === serverValue,
+  );
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const optionRefs = useRef(new Map<number, HTMLButtonElement>());
+  const lastSentRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastSentRef.current = null;
+  }, [serverValue]);
+
+  const tabStopIndex =
+    focusedIndex !== null && !navigable[focusedIndex]?.disabled
+      ? focusedIndex
+      : checkedIndex >= 0 && !navigable[checkedIndex]?.disabled
+        ? checkedIndex
+        : firstEnabledIndex(navigable);
+
+  const select = (index: number) => {
+    const option = options[index];
+    if (!option || navigable[index]?.disabled) {
+      return;
+    }
+    setFocusedIndex(index);
+    optionRefs.current.get(index)?.focus();
+    if (option.value !== serverValue && option.value !== lastSentRef.current) {
+      lastSentRef.current = option.value;
+      send(eventMessageFor(node, "change", option.value));
+    }
+  };
+
+  const error = errorOf(node);
+  const help = helpOf(node);
+  return (
+    <div className="zv-field">
+      <span className="zv-field-label" id={`${node.id}-label`}>
+        {stringProp(node, "label")}
+      </span>
+      <div
+        id={node.id}
+        role="radiogroup"
+        aria-labelledby={`${node.id}-label`}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedByFor(node, error)}
+        aria-disabled={groupDisabled || undefined}
+        tabIndex={-1}
+        data-zv-value={serverValue}
+        className={classNameFor(node, "zv-radio-group")}
+        style={styleFor(node)}
+        onBlur={(event) => {
+          // Focus left the group: the roving stop resets to the
+          // checked option so re-entry lands there (APG).
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            setFocusedIndex(null);
+          }
+        }}
+      >
+        {options.map((option, index) => (
+          <button
+            key={option.value}
+            ref={(element) => {
+              if (element) {
+                optionRefs.current.set(index, element);
+              } else {
+                optionRefs.current.delete(index);
+              }
+            }}
+            type="button"
+            role="radio"
+            aria-checked={index === checkedIndex}
+            disabled={navigable[index]?.disabled}
+            tabIndex={index === tabStopIndex ? 0 : -1}
+            className={`zv-radio-option${
+              index === checkedIndex ? " zv-radio-option-checked" : ""
+            }`}
+            onFocus={() => setFocusedIndex(index)}
+            onClick={() => select(index)}
+            onKeyDown={(event) => {
+              const rtl =
+                event.currentTarget.closest("[dir]")?.getAttribute("dir") ===
+                  "rtl" ||
+                window.getComputedStyle(event.currentTarget).direction ===
+                  "rtl";
+              const action = radioKeyAction(event.key, navigable, index, rtl);
+              if (!action) {
+                return;
+              }
+              event.preventDefault();
+              select(action.index);
+            }}
+          >
+            <span className="zv-radio-dot" aria-hidden="true" />
+            <span>{option.label}</span>
+          </button>
+        ))}
+      </div>
+      {help && <FieldHelp node={node} help={help} />}
+      {error && <FieldError node={node} error={error} />}
+    </div>
+  );
+}
+
+/**
+ * Switch (M4, ADR 0018): role="switch" with aria-checked following
+ * the server value. Space/Enter toggle explicitly (preventDefault
+ * stops the native button activation from firing a second click),
+ * click toggles too, and a per-target guard dedupes any activation
+ * pair that still slips through before the reply lands.
+ */
+function SwitchNode({ node, send }: { node: UINode; send: SendEvent }) {
+  const serverValue = boolProp(node, "value");
+  const disabled = boolProp(node, "disabled");
+  const lastSentRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastSentRef.current = null;
+  }, [serverValue]);
+
+  const toggle = () => {
+    if (disabled) {
+      return;
+    }
+    const target = serverValue ? "false" : "true";
+    if (lastSentRef.current === target) {
+      return;
+    }
+    lastSentRef.current = target;
+    send(eventMessageFor(node, "change", target));
+  };
+
+  const error = errorOf(node);
+  const help = helpOf(node);
+  return (
+    <div className="zv-field">
+      <button
+        id={node.id}
+        type="button"
+        role="switch"
+        aria-checked={serverValue}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedByFor(node, error)}
+        disabled={disabled}
+        data-zv-value={serverValue ? "true" : "false"}
+        className={classNameFor(node, "zv-switch")}
+        style={styleFor(node)}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === " " || event.key === "Enter") {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <span className="zv-switch-track" aria-hidden="true">
+          <span className="zv-switch-thumb" />
+        </span>
+        <span>{stringProp(node, "label")}</span>
+      </button>
+      {help && <FieldHelp node={node} help={help} />}
+      {error && <FieldError node={node} error={error} />}
+    </div>
+  );
+}
+
+/**
+ * Menu button (M4, ADR 0018): the APG menu pattern. Items are the
+ * menu node's children (real tree nodes with their own ids), so
+ * activation is an ordinary `click` dispatch on the item node.
+ * Open/closed and the active item are frontend-local state — a
+ * server re-render never reopens a closed menu. The button opens
+ * on click / Enter / Space (native click) focusing the first
+ * enabled item, ArrowDown/ArrowUp open to first/last; inside the
+ * menu arrows cycle skipping disabled items, Home/End jump,
+ * printable keys typeahead, Escape closes and refocuses the
+ * button, Tab closes and moves focus on from the button,
+ * click-outside closes, and activation closes, dispatches, and
+ * refocuses the button.
+ */
+function MenuNode({ node, env }: { node: UINode; env: ViewEnv }) {
+  const items = node.children ?? [];
+  const navigable = items.map((item) => ({
+    disabled: boolProp(item, "disabled"),
+  }));
+  const disabled = boolProp(node, "disabled");
+  const variant = stringProp(node, "variant") || "secondary";
+  const busy = items.some((item) => env.busyIds?.has(item.id));
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const itemRefs = useRef(new Map<number, HTMLButtonElement>());
+  const pendingFocusRef = useRef<number | null>(null);
+  const typeaheadRef = useRef<{ query: string; at: number }>({
+    query: "",
+    at: 0,
+  });
+
+  const focusItem = (index: number) => {
+    setActiveIndex(index);
+    itemRefs.current.get(index)?.focus();
+  };
+
+  const openMenu = (focusIndex: number) => {
+    pendingFocusRef.current = focusIndex;
+    setOpen(true);
+  };
+
+  const closeMenu = (refocusButton: boolean) => {
+    setOpen(false);
+    setActiveIndex(-1);
+    pendingFocusRef.current = null;
+    if (refocusButton) {
+      buttonRef.current?.focus();
+    }
+  };
+
+  // Focus the item the opening gesture asked for, once it renders.
+  useEffect(() => {
+    if (open && pendingFocusRef.current !== null) {
+      const index = pendingFocusRef.current;
+      pendingFocusRef.current = null;
+      if (index >= 0) {
+        focusItem(index);
+      }
+    }
+  });
+
+  // A menu disabled by a re-render while open closes quietly.
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+      setActiveIndex(-1);
+    }
+  }, [disabled, open]);
+
+  // Click-outside closes without stealing focus.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        wrapRef.current &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [open]);
+
+  const activate = (item: UINode) => {
+    if (boolProp(item, "disabled")) {
+      return;
+    }
+    closeMenu(true);
+    env.send(eventMessageFor(item, "click"));
+  };
+
+  return (
+    <div ref={wrapRef} className="zv-menu-wrap">
+      <button
+        ref={buttonRef}
+        id={node.id}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={`${node.id}-menu`}
+        disabled={disabled || busy}
+        aria-busy={busy || undefined}
+        className={classNameFor(node, `zv-button zv-button-${variant}`)}
+        style={styleFor(node)}
+        onClick={() => {
+          if (open) {
+            closeMenu(false);
+          } else {
+            openMenu(firstEnabledIndex(navigable));
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            openMenu(firstEnabledIndex(navigable));
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            openMenu(lastEnabledIndex(navigable));
+          } else if (event.key === "Escape" && open) {
+            event.preventDefault();
+            closeMenu(false);
+          }
+        }}
+      >
+        {busy && (
+          <span className="zv-spinner zv-button-spinner" aria-hidden="true" />
+        )}
+        {stringProp(node, "label")}
+        <span className="zv-menu-chevron" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+      {open && (
+        <div
+          id={`${node.id}-menu`}
+          role="menu"
+          aria-labelledby={node.id}
+          className="zv-menu"
+          onKeyDown={(event) => {
+            if (event.ctrlKey || event.metaKey || event.altKey) {
+              return;
+            }
+            const action = menuKeyAction(event.key, navigable, activeIndex);
+            if (!action) {
+              return;
+            }
+            if (action.type === "move") {
+              event.preventDefault();
+              focusItem(action.index);
+            } else if (action.type === "close-refocus") {
+              event.preventDefault();
+              closeMenu(true);
+            } else if (action.type === "close-tab") {
+              // Close and put focus on the button, then let the
+              // browser's default Tab move on from there.
+              closeMenu(true);
+            } else {
+              event.preventDefault();
+              const now = Date.now();
+              const buffer =
+                now - typeaheadRef.current.at > 500
+                  ? action.query
+                  : typeaheadRef.current.query + action.query;
+              typeaheadRef.current = { query: buffer, at: now };
+              const index = typeaheadIndex(
+                items.map((item) => stringProp(item, "label")),
+                navigable,
+                activeIndex,
+                buffer,
+              );
+              if (index >= 0) {
+                focusItem(index);
+              }
+            }
+          }}
+        >
+          {items.map((item, index) => (
+            <button
+              key={item.id}
+              ref={(element) => {
+                if (element) {
+                  itemRefs.current.set(index, element);
+                } else {
+                  itemRefs.current.delete(index);
+                }
+              }}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              disabled={boolProp(item, "disabled")}
+              className={`zv-menu-item${
+                boolProp(item, "danger") ? " zv-menu-item-danger" : ""
+              }`}
+              onFocus={() => setActiveIndex(index)}
+              onClick={() => activate(item)}
+            >
+              {stringProp(item, "label")}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -838,6 +1308,15 @@ function SubmitButtonNode({ node, env }: { node: UINode; env: ViewEnv }) {
             values[element.id] = element.value;
           }
         });
+      // Radio groups and switches are button-based (M4): they carry
+      // their current value in data-zv-value under the field id.
+      formElement
+        .querySelectorAll<HTMLElement>("[data-zv-value]")
+        .forEach((element) => {
+          if (element.id && element.dataset.zvValue !== undefined) {
+            values[element.id] = element.dataset.zvValue;
+          }
+        });
     }
     env.send({ type: "event", element_id: node.id, event: "submit", values });
   };
@@ -973,6 +1452,10 @@ function hasFocusableDescendant(node: UINode): boolean {
     case "file_upload":
     case "modal": // close button is always rendered
       return true;
+    case "radio_group":
+    case "switch":
+    case "menu":
+      return !boolProp(node, "disabled");
     case "tab_group":
       return (node.children ?? []).length > 0;
     case "form_error_summary":
@@ -1538,6 +2021,16 @@ export function NodeView({
       return <SelectNode node={node} send={send} />;
     case "checkbox":
       return <CheckboxNode node={node} send={send} />;
+    case "radio_group":
+      return <RadioGroupNode node={node} send={send} />;
+    case "switch":
+      return <SwitchNode node={node} send={send} />;
+    case "menu":
+      return <MenuNode node={node} env={env} />;
+    case "menu_item":
+      // A menu item rendered outside its menu (should not happen):
+      // show its label rather than dropping it.
+      return <p className="zv-text">{stringProp(node, "label")}</p>;
     case "slider":
       return <SliderNode node={node} send={send} />;
     case "file_upload":

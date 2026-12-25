@@ -211,7 +211,7 @@ event fires:
 | ----- | ------- |
 | `text_input`, `number_input` | On blur or Enter — never per keystroke |
 | `textarea` | On blur (Enter inserts a newline) |
-| `select`, `checkbox` | Immediately when the value changes |
+| `select`, `checkbox`, `radio_group`, `switch` | Immediately when the value changes |
 | `slider` | As it moves, coalesced (Phase 9: at most one event per 100 ms during a drag; the final value is sent on release) |
 
 Wire values are strings; the server coerces and validates them
@@ -309,9 +309,43 @@ The library (full details in [API.md](API.md)):
 - **Display:** `heading`, `text`, `badge`, `divider`, `metric`,
   `table`, `dataframe`, `chart`, `image`
 - **Inputs:** `text_input`, `textarea`, `number_input`, `select`,
-  `checkbox`, `slider`, `file_upload`
-- **Actions & feedback:** `button`, `submit_button`, `toast`,
-  `progress`, `spinner`, `stream_output`
+  `checkbox`, `radio_group`, `switch`, `slider`, `file_upload`
+- **Actions & feedback:** `button`, `menu`, `submit_button`,
+  `toast`, `progress`, `spinner`, `stream_output`
+
+### Choice controls and menus
+
+Three components cover the shapes `select`/`checkbox`/`button`
+don't (M4, ADR 0018):
+
+- **`page.radio_group(label, options)`** — single choice from a
+  small, visible set. Options are strings or
+  `{"value": ..., "label": ..., "disabled": ...}` mappings.
+  Arrow keys move *and* select (the APG radio pattern), skipping
+  disabled options; it is a form field like `select`, with
+  `help=` text and `validate=` support.
+- **`page.switch(label)`** — the immediate-effect boolean:
+  notifications on/off, a feature toggle. Use `checkbox` instead
+  when the value is one field among many in a form being filled
+  in. Space/Enter toggles; it is a form field like `checkbox`.
+- **`page.menu(label, items)`** — a button opening a menu of
+  actions: `(label, handler)` tuples, or mappings with
+  `disabled`/`danger`. Full APG menu keyboard model (arrows,
+  Home/End, typeahead, Escape refocuses the button). Items
+  dispatch through the same rendered-tree check as buttons, and
+  a disabled item registers no handler at all.
+
+```python
+plan = page.radio_group("Plan", ["Free", "Pro"], key="plan")
+notify = page.switch("Notifications", value=True, key="notify")
+page.menu("Actions", [
+    ("Rename", rename),
+    {"label": "Delete", "on_click": delete, "danger": True},
+])
+```
+
+All three are live in the
+[gallery](../examples/gallery.py) ("Choice controls & menu").
 
 ### Styling hooks and theming
 
@@ -684,9 +718,10 @@ packaging into an installer is out of scope.
   clicks/second across 50 concurrent sessions on the gallery page).
 - **Charts are intentionally minimal** (bar/line, no axis labels,
   legends or tooltips).
-- **No radio-group component yet** — `select` is the single-choice
-  input; the quiz example in [the gallery](../examples/README.md)
-  uses it that way.
+- **Menus are action lists only** — no submenus,
+  menuitemcheckbox/radio items or separators, and the popup opens
+  below its button with no viewport flip logic. Radio options
+  render as a vertical list.
 
 ## Where next
 

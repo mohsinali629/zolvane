@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **M4 components — radio group, switch, menu (ADR 0018):**
+  `page.radio_group(label, options, ...)` is the single-choice
+  input for a small, visible set of options (strings or
+  `{"value", "label", "disabled"}` mappings, mirroring `select`):
+  APG radio pattern with roving tab stop, arrows move and select
+  skipping disabled options, Home/End/Space, `help=` text and
+  validation errors linked via `aria-describedby`. The server
+  rejects values outside the options and values of disabled
+  options. `page.switch(label, ...)` is the immediate-effect
+  boolean (`role="switch"`, Space/Enter toggles, commits like
+  `checkbox`). Both are form fields like `select`/`checkbox`
+  (collected on submit, `validate=` supported, keyed-form key
+  derivation applies) and accept `disabled=`, which the server
+  enforces. `page.menu(label, items)` is an APG menu button —
+  `(label, handler)` tuples or `{"label", "on_click", "disabled",
+  "danger"}` mappings; arrows/Home/End/typeahead/Escape/Tab/
+  click-outside all follow the pattern. Each menu item is a real
+  tree node with its own id, so dispatch's rendered-tree check
+  covers items exactly like buttons, and disabled items register
+  no handler. The gallery shows all three ("Choice controls &
+  menu"); PATTERNS.md gains a settings recipe. Additive only;
+  existing apps render identical trees. Honest gaps: menu popup
+  has no viewport flip logic, no submenus or checkable items,
+  radio options are a vertical list.
+
 ## [0.1.0b7] - 2026-12-25
 
 Ships the desktop spike and the M4 first slice, each independently
