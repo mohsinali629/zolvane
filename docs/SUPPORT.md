@@ -67,8 +67,7 @@ launches (private-mode storage). No installer/executable packaging.
 
 - No stream-buffer reset API (use a fresh stream key per exchange);
   generator tasks cannot be force-cancelled; no handler timeout.
-- No radio-group component (`select` is the single-choice input);
-  upload `accept=` is hint-level only, not a security boundary.
+- Upload `accept=` is hint-level only, not a security boundary.
 - Generic browser title ("Zolvane") unless the app shell sets one;
   npm audit status of frontend dependencies is unknown (registry
   access blocked in the build environment) — not claimed clean.

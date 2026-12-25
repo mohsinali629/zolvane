@@ -141,8 +141,6 @@ the single-worker limitation and the health check (`GET /health`).
   for the session's life; apps that need a fresh region per exchange
   use a fresh stream key per exchange (the chat example does exactly
   this).
-- **No radio-group component** — `select` is the single-choice
-  input.
 - **Verified in CI, not locally.** The Dockerfile (image build +
   `/health` smoke) and a real-browser smoke (Playwright/Chromium
   against the packaged wheel) run in GitHub Actions; neither Docker
