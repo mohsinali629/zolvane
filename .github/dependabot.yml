@@ -20,6 +20,16 @@ updates:
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    # Major bumps of the build toolchain are deliberate upgrades, not
+    # weekly noise: vite 8 and typescript 7 currently break the build
+    # (PRs #7/#5, red CI). Remove an entry when we upgrade on purpose.
+    ignore:
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types:
