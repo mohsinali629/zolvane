@@ -532,3 +532,10 @@ def test_builder_controls_are_labelled_and_unambiguous() -> None:
         assert labels.count(action) == 1, f"{action} must appear once, not per canvas row"
     for kind in ("text_input", "textarea", "select", "switch"):
         assert all(node["props"].get("label") for node in nodes_of_type(tree, kind))
+
+
+def test_design_json_rejects_unknown_version() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="unsupported design version"):
+        studio.design_from_json('{"version": 2, "components": []}')
