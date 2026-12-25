@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b6 on real PyPI; desktop spike built locally, independent review pending)_
+_Last updated: 2026-12-25 (0.1.0b6 on real PyPI; desktop spike + M4 first slice built locally, independent review pending)_
 
 ## Current phase
 
@@ -1108,6 +1108,25 @@ test-suite and a coverage-pragma comment only).
   (rendering, cookie exchange in each webview, close behaviour,
   Linux system libraries); private-mode storage does not persist;
   installer packaging out of scope.
+- **M4 first slice — patterns, key helpers, typed tokens
+  (2026-12-25, independent review pending):** `page.key_scope(...)`
+  prefixes explicit keys; unkeyed fields/submit inside a keyed
+  form derive keys from form key + label slug (Inbox migrated, no
+  per-field key boilerplate, drafts still per-record, builder
+  within the ≤60-line budget). `ui.Design(accent/accent_dark/
+  radius/density)` via `App(design=...)` derives the accent family
+  for both themes and contrast-checks it at construction
+  (label/badge ≥ 4.5:1, focus ≥ 3:1, measured ratios in the
+  error); tokens ride the tree and the frontend applies them per
+  theme. `docs/PATTERNS.md` recipes tied to runnable examples;
+  `docs/SUPPORT.md` support matrix (desktop window stated
+  unverified); gallery brands itself via `ui.Design` and shows the
+  record-form pattern. ADR 0017. Suite: pytest **417 passed, 7
+  skipped** (394 + 23 M4); vitest **102** (98 + 4); tsc/eslint/
+  prettier clean; ruff/format clean; mypy strict clean (9 files);
+  JS+CSS gzip **81.3 KiB** ≤ 120 KiB. Remaining M4: external
+  developer trials (not doable by the builders), component-order-B
+  gaps (radio/switch/menu), public-contract statement.
 
 ## Test status
 

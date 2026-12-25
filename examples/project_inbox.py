@@ -93,21 +93,17 @@ def inbox(page: ui.Page) -> None:
         page.state["saved_message"] = f"Saved {selected['name']} ({selected['status']})."
         page.toast("Project saved.", variant="success")
 
-    # Field keys carry the record ID so each project's draft is its
-    # own stored value; switching projects never mixes drafts.
-    with page.form(
-        on_submit=save, key=f"edit-{selected['id']}", error_summary=True, dirty_indicator=True
-    ):
-        name = page.text_input(
-            "Project name",
-            value=selected["name"],
-            validate=ui.validators.required(),
-            key=f"name-{selected['id']}",
-        )
-        status = page.select(
-            "Status", STATUSES, value=selected["status"], key=f"status-{selected['id']}"
-        )
-        page.submit_button("Save changes", key="save")
+    # key_scope carries the record ID so each project's draft is
+    # its own stored value; switching projects never mixes drafts.
+    # Fields inside the keyed form derive their keys from the form
+    # key + label slug — no per-field key= boilerplate (M4).
+    with page.key_scope(selected["id"]):  # noqa: SIM117 - scope wraps the form
+        with page.form(on_submit=save, key="edit", error_summary=True, dirty_indicator=True):
+            name = page.text_input(
+                "Project name", value=selected["name"], validate=ui.validators.required()
+            )
+            status = page.select("Status", STATUSES, value=selected["status"])
+            page.submit_button("Save changes")
 
     saved_message = page.state.get("saved_message")
     if saved_message:

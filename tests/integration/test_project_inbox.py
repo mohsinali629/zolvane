@@ -80,19 +80,25 @@ def test_select_validation_error_then_successful_save() -> None:
     with client.websocket_connect(f"/ws/{payload['session_id']}") as ws:
         ws.send_json({"type": "event", "element_id": "key-project-p2", "event": "click"})
         reply = ws.receive_json()
-        assert find(reply["tree"], "key-name-p2")["props"]["value"] == "Field notes"
+        assert find(reply["tree"], "key-p2--edit--project-name")["props"]["value"] == "Field notes"
 
         # Deterministic validation error: empty required name.
         ws.send_json(
             {
                 "type": "event",
-                "element_id": "key-save",
+                "element_id": "key-p2--edit--save-changes",
                 "event": "submit",
-                "values": {"key-name-p2": "   ", "key-status-p2": "In review"},
+                "values": {
+                    "key-p2--edit--project-name": "   ",
+                    "key-p2--edit--status": "In review",
+                },
             }
         )
         reply = ws.receive_json()
-        assert find(reply["tree"], "key-name-p2")["props"]["error"] == "This field is required"
+        assert (
+            find(reply["tree"], "key-p2--edit--project-name")["props"]["error"]
+            == "This field is required"
+        )
         assert not nodes_of(reply["tree"], "alert")
         # The form opted into the error summary (M1c): it lists the
         # failing field with its label and message.
@@ -100,7 +106,7 @@ def test_select_validation_error_then_successful_save() -> None:
         assert len(summaries) == 1
         assert summaries[0]["props"]["errors"] == [
             {
-                "field_id": "key-name-p2",
+                "field_id": "key-p2--edit--project-name",
                 "label": "Project name",
                 "message": "This field is required",
             }
@@ -110,9 +116,12 @@ def test_select_validation_error_then_successful_save() -> None:
         ws.send_json(
             {
                 "type": "event",
-                "element_id": "key-save",
+                "element_id": "key-p2--edit--save-changes",
                 "event": "submit",
-                "values": {"key-name-p2": "Field notes v2", "key-status-p2": "Active"},
+                "values": {
+                    "key-p2--edit--project-name": "Field notes v2",
+                    "key-p2--edit--status": "Active",
+                },
             }
         )
         reply = ws.receive_json()
@@ -141,9 +150,12 @@ def test_delayed_save_fixture_is_repeatable(monkeypatch: pytest.MonkeyPatch) -> 
         ws.send_json(
             {
                 "type": "event",
-                "element_id": "key-save",
+                "element_id": "key-p1--edit--save-changes",
                 "event": "submit",
-                "values": {"key-name-p1": "Revenue dashboard", "key-status-p1": "Active"},
+                "values": {
+                    "key-p1--edit--project-name": "Revenue dashboard",
+                    "key-p1--edit--status": "Active",
+                },
             }
         )
         reply = ws.receive_json()
@@ -161,9 +173,12 @@ def test_edits_are_session_local() -> None:
         ws.send_json(
             {
                 "type": "event",
-                "element_id": "key-save",
+                "element_id": "key-p1--edit--save-changes",
                 "event": "submit",
-                "values": {"key-name-p1": "Renamed in session one", "key-status-p1": "Draft"},
+                "values": {
+                    "key-p1--edit--project-name": "Renamed in session one",
+                    "key-p1--edit--status": "Draft",
+                },
             }
         )
         ws.receive_json()

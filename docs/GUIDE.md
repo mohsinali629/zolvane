@@ -268,6 +268,26 @@ thumb: key any interactive element that sits after conditional
 content. Framework widgets (`dataframe`, `tab_group`) accept `key=`
 for the same reason: their internal state is keyed by element id.
 
+For record editors, `page.key_scope(...)` removes the per-field
+key boilerplate: explicit keys inside the block are prefixed with
+the scope, and unkeyed fields inside a **keyed form** derive their
+keys from the form key plus a slug of their label:
+
+```python
+with page.key_scope(selected["id"]):
+    with page.form(on_submit=save, key="edit",
+                   error_summary=True, dirty_indicator=True):
+        name = page.text_input("Project name", value=selected["name"])
+        page.submit_button("Save changes")
+```
+
+Each record's drafts stay separate (`key-<id>--edit--project-name`)
+with no `key=f"name-{id}"` on every field. Scope parts are
+slugified, scopes nest, and explicit `key=` always wins. Renaming
+a label changes a derived identity — like renaming a manual key —
+so key fields whose labels are unstable or duplicated. See the
+master/detail recipe in [PATTERNS.md](PATTERNS.md).
+
 ### Layout and components
 
 Containers are context managers; elements built inside the `with`
@@ -315,6 +335,24 @@ app = ui.App(title="Reports", theme="dark")
 `"light"` or `"dark"`. The built-in sun/moon toggle in the app shell
 lets a visitor override it; their choice is stored in the browser and
 wins on later visits.
+
+One-change branding is typed, not CSS: `ui.Design` derives the
+accent family (hover/soft/on-accent/focus) for both themes and
+contrast-checks it at startup, so an unreadable brand colour fails
+loudly with the measured ratios instead of shipping:
+
+```python
+import zolvane as ui
+
+app = ui.App(
+    title="Reports",
+    design=ui.Design(accent="#0f766e", radius="rounded", density="touch"),
+)
+```
+
+`radius` is `"sharp"`/`"rounded"`/`"pill"`; `density` is
+`"compact"`/`"comfortable"`/`"touch"` (36/40/44 px controls);
+`accent_dark=` overrides the derived dark-theme accent.
 
 The tokens include the iris accent pair, semantic aliases
 (`--zv-color-canvas`, `--zv-color-layer`, `--zv-color-action`,

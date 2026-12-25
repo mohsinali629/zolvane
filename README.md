@@ -181,6 +181,8 @@ npm test           # Vitest
 
 - [Documentation index](docs/README.md)
 - [User guide](docs/GUIDE.md)
+- [Patterns](docs/PATTERNS.md)
+- [Support matrix](docs/SUPPORT.md)
 - [Tutorials](docs/TUTORIALS.md)
 - [API reference](docs/API.md)
 - [Example gallery](examples/README.md)

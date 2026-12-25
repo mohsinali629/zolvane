@@ -24,7 +24,9 @@ export function storedTheme(): Theme | null {
 
 export function systemTheme(): Theme {
   try {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
   } catch {
     return "light";
   }
@@ -49,6 +51,46 @@ export function resolveAppTheme(appTheme: string | undefined): Theme {
 export function applyTheme(theme: Theme): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = theme;
+  }
+}
+
+/**
+ * Typed design tokens (M4): the server sends per-theme `--zv-*`
+ * overrides derived from `ui.Design(...)`; applying them as inline
+ * custom properties on the root re-skins every component, and
+ * re-applying on theme toggle swaps the light/dark family so the
+ * branding stays coherent in both. Only `--zv-` names with plain
+ * values are honoured — anything else in the payload is ignored,
+ * so a malformed tree cannot inject arbitrary CSS.
+ */
+let appliedDesignProperties: string[] = [];
+
+export function applyDesignTokens(
+  design: Partial<Record<Theme, Record<string, string>>> | undefined,
+  theme: Theme,
+): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  const root = document.documentElement;
+  for (const property of appliedDesignProperties) {
+    root.style.removeProperty(property);
+  }
+  appliedDesignProperties = [];
+  const tokens = design?.[theme];
+  if (!tokens) {
+    return;
+  }
+  for (const [property, value] of Object.entries(tokens)) {
+    if (
+      !/^--zv-[a-z0-9-]+$/.test(property) ||
+      typeof value !== "string" ||
+      /[;{}<>]/.test(value)
+    ) {
+      continue;
+    }
+    root.style.setProperty(property, value);
+    appliedDesignProperties.push(property);
   }
 }
 

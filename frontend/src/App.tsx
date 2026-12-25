@@ -56,6 +56,7 @@ import { AnnounceRegion, type Announcement } from "./announce";
 import { TreeView } from "./renderer";
 import { ToastRegion, type ToastItem } from "./toasts";
 import {
+  applyDesignTokens,
   applyTheme,
   initialTheme,
   nextTheme,
@@ -290,7 +291,10 @@ export default function App() {
 
   useEffect(() => {
     applyTheme(theme);
-  }, [theme]);
+    // M4 design tokens: re-apply on theme toggle (light/dark
+    // families differ) and when a tree first carries them.
+    applyDesignTokens(tree?.design, theme);
+  }, [theme, tree]);
 
   const toggleTheme = useCallback(() => {
     setTheme((current) => {

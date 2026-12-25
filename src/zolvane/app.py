@@ -103,6 +103,214 @@ class AuthRequest:
 # function. Anything else returned fails closed (see server).
 AuthHook = Callable[[AuthRequest], "str | None | bool | Awaitable[str | None | bool]"]
 
+# -- typed design tokens (M4, ADR 0017) --------------------------------------
+#
+# One-change branding: ``App(design=ui.Design(accent="#0f766e"))``
+# re-skins every component through the existing ``--zv-*`` CSS
+# variables. The accent family (hover / soft / on-accent / focus
+# ring) is derived deterministically in Python for both themes and
+# contrast-checked at construction, so a brand colour that would
+# make button labels or badges unreadable fails loudly at startup
+# with the measured ratios instead of shipping an inaccessible app.
+
+_HEX_COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
+_RADIUS_SCALES = {
+    "sharp": {"--zv-radius-sm": "2px", "--zv-radius-md": "4px", "--zv-radius-lg": "6px"},
+    "rounded": {"--zv-radius-sm": "8px", "--zv-radius-md": "12px", "--zv-radius-lg": "16px"},
+    "pill": {"--zv-radius-sm": "999px", "--zv-radius-md": "999px", "--zv-radius-lg": "24px"},
+}
+_DENSITY_HEIGHTS = {"compact": "2.25rem", "comfortable": "2.5rem", "touch": "2.75rem"}
+# The token values the derivation is checked against (index.css).
+_LIGHT_BG = (255, 255, 255)
+_DARK_BG = (16, 18, 22)  # #101216
+_WHITE = (255, 255, 255)
+
+Rgb = tuple[int, int, int]
+
+
+def _parse_hex_colour(value: str, field_name: str) -> Rgb:
+    if not isinstance(value, str) or not _HEX_COLOUR.fullmatch(value):
+        raise ValueError(
+            f"Design.{field_name} must be a hex colour like '#5b5bd6' or '#56d': {value!r}"
+        )
+    digits = value[1:]
+    if len(digits) == 3:
+        digits = "".join(char * 2 for char in digits)
+    return (int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16))
+
+
+def _hex(rgb: Rgb) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def _mix(rgb: Rgb, other: Rgb, fraction: float) -> Rgb:
+    """``fraction`` of ``rgb`` blended into ``other``."""
+    return tuple(
+        round(channel * fraction + other_channel * (1 - fraction))
+        for channel, other_channel in zip(rgb, other, strict=True)
+    )  # type: ignore[return-value]
+
+
+def _luminance(rgb: Rgb) -> float:
+    def linear(channel: int) -> float:
+        srgb = channel / 255
+        return srgb / 12.92 if srgb <= 0.03928 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(channel) for channel in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(first: Rgb, second: Rgb) -> float:
+    lighter, darker = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _accent_tokens(accent: Rgb, *, dark: bool) -> dict[str, str]:
+    """Derive one theme's accent token family from a brand colour."""
+    if dark:
+        hover = _mix(_WHITE, accent, 0.14)
+        soft = _mix(accent, _DARK_BG, 0.18)
+        on_accent = _DARK_BG
+    else:
+        hover = _mix((0, 0, 0), accent, 0.12)
+        soft = _mix(accent, _WHITE, 0.12)
+        on_accent = _WHITE
+    return {
+        "--zv-color-accent": _hex(accent),
+        "--zv-color-accent-hover": _hex(hover),
+        "--zv-color-accent-soft": _hex(soft),
+        "--zv-color-on-accent": _hex(on_accent),
+        "--zv-color-focus-ring": _hex(accent),
+    }
+
+
+def _check_accent(accent: Rgb, field_name: str, *, dark: bool) -> None:
+    """WCAG checks for a derived accent family; ValueError with ratios."""
+    tokens = _accent_tokens(accent, dark=dark)
+    background = _DARK_BG if dark else _LIGHT_BG
+    checks = [
+        (
+            "button label on accent",
+            _parse_hex_colour(tokens["--zv-color-on-accent"], field_name),
+            accent,
+            4.5,
+        ),
+        (
+            "badge text on accent-soft",
+            accent,
+            _parse_hex_colour(tokens["--zv-color-accent-soft"], field_name),
+            4.5,
+        ),
+        ("focus ring on background", accent, background, 3.0),
+    ]
+    failures = [
+        f"{name} is {ratio:.2f}:1 (needs {minimum}:1)"
+        for name, foreground, backdrop, minimum in checks
+        if (ratio := _contrast(foreground, backdrop)) < minimum
+    ]
+    if failures:
+        theme = "dark" if dark else "light"
+        hint = "pass a lighter accent_dark" if dark else "choose a darker accent"
+        raise ValueError(
+            f"Design.{field_name} {_hex(accent)} fails WCAG contrast in the "
+            f"{theme} theme: " + "; ".join(failures) + f" — {hint}."
+        )
+
+
+@dataclass(frozen=True)
+class Design:
+    """Typed design tokens for one-change branding (M4, ADR 0017).
+
+    Pass to ``App(design=...)``; every field is optional and unset
+    fields keep the framework defaults, so ``Design()`` changes
+    nothing. No custom CSS is involved: the values map onto the
+    existing ``--zv-*`` CSS variables for both themes.
+
+    * ``accent`` — brand colour as hex (``"#0f766e"``). Hover, soft,
+      on-accent and focus-ring tokens are derived from it for the
+      light theme, and a lightened variant is derived for the dark
+      theme. The derived families are contrast-checked (button
+      label and badge text ≥ 4.5:1, focus ring ≥ 3:1); a colour
+      that fails raises ``ValueError`` at construction with the
+      measured ratios.
+    * ``accent_dark`` — explicit dark-theme accent, when the derived
+      lightening is not the brand colour you want. Checked the
+      same way.
+    * ``radius`` — ``"sharp"`` | ``"rounded"`` | ``"pill"`` corner
+      scale (default is the built-in 4/8/12 px).
+    * ``density`` — ``"compact"`` (36 px controls) |
+      ``"comfortable"`` (40 px, the default) | ``"touch"``
+      (44 px, the WCAG target-size option).
+    """
+
+    accent: str | None = None
+    accent_dark: str | None = None
+    radius: str | None = None
+    density: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.radius is not None and self.radius not in _RADIUS_SCALES:
+            raise ValueError(
+                f"Design.radius must be one of {tuple(_RADIUS_SCALES)} or None: {self.radius!r}"
+            )
+        if self.density is not None and self.density not in _DENSITY_HEIGHTS:
+            raise ValueError(
+                f"Design.density must be one of {tuple(_DENSITY_HEIGHTS)} or None: {self.density!r}"
+            )
+        if self.accent is not None:
+            _check_accent(_parse_hex_colour(self.accent, "accent"), "accent", dark=False)
+        if self.accent_dark is not None:
+            _check_accent(
+                _parse_hex_colour(self.accent_dark, "accent_dark"), "accent_dark", dark=True
+            )
+        elif self.accent is not None:
+            # The derived dark accent must exist; fail here, at
+            # construction, rather than at first render.
+            self._derived_dark_accent()
+
+    def _derived_dark_accent(self) -> Rgb:
+        """Lighten ``accent`` until it passes the dark checks."""
+        assert self.accent is not None  # noqa: S101 - guarded by callers
+        accent = _parse_hex_colour(self.accent, "accent")
+        for step in range(0, 41):
+            candidate = _mix(_WHITE, accent, step * 0.02)
+            try:
+                _check_accent(candidate, "accent", dark=True)
+            except ValueError:
+                continue
+            return candidate
+        raise ValueError(
+            f"Design.accent {self.accent} cannot be lightened into a "
+            "dark-theme accent that passes WCAG contrast — pass an "
+            "explicit accent_dark."
+        )
+
+    def tokens(self) -> dict[str, dict[str, str]]:
+        """CSS-variable overrides per theme (``{}`` when all default)."""
+        light: dict[str, str] = {}
+        dark: dict[str, str] = {}
+        if self.accent is not None:
+            light.update(_accent_tokens(_parse_hex_colour(self.accent, "accent"), dark=False))
+            dark_accent = (
+                _parse_hex_colour(self.accent_dark, "accent_dark")
+                if self.accent_dark is not None
+                else self._derived_dark_accent()
+            )
+            dark.update(_accent_tokens(dark_accent, dark=True))
+        elif self.accent_dark is not None:
+            dark.update(
+                _accent_tokens(_parse_hex_colour(self.accent_dark, "accent_dark"), dark=True)
+            )
+        shared: dict[str, str] = {}
+        if self.radius is not None:
+            shared.update(_RADIUS_SCALES[self.radius])
+        if self.density is not None:
+            shared["--zv-control-height"] = _DENSITY_HEIGHTS[self.density]
+        light.update(shared)
+        dark.update(shared)
+        return {theme: values for theme, values in (("light", light), ("dark", dark)) if values}
+
+
 # A UI tree node: {"type": str, "id": str, "props": dict} — container nodes
 # additionally carry "children": [node, ...]. The full tree is
 # {"type": "page", "theme": str, "children": [node, ...]}.
@@ -207,6 +415,35 @@ class _FormContainer(_Container):
             self._page._insert_error_summary(self._form_id, self._children)
 
 
+def _slug(text: str) -> str:
+    """Key-safe slug: lowercase alphanumerics joined by single '-'."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+class _KeyScope:
+    """Context manager backing :meth:`Page.key_scope` (M4).
+
+    While open, every explicit ``key=`` built inside is prefixed
+    with the scope parts joined by ``--``; nested scopes compose.
+    """
+
+    def __init__(self, page: Page, prefix: str) -> None:
+        self._page = page
+        self._prefix = prefix
+
+    def __enter__(self) -> Page:
+        self._page._key_scopes.append(self._prefix)
+        return self._page
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._page._key_scopes.pop()
+
+
 class _TabGroupContainer(_Container):
     """A :class:`_Container` carrying the tab-group context.
 
@@ -259,6 +496,7 @@ class Page:
         self._form_stack: list[str] = []
         self._stream_targets: dict[str, str] = {}
         self._tab_stack: list[dict[str, Any]] = []
+        self._key_scopes: list[str] = []
 
     @property
     def principal(self) -> str | None:
@@ -278,7 +516,50 @@ class Page:
 
     # -- identity & node plumbing ---------------------------------------------
 
-    def _element_id(self, key: str | None) -> str:
+    def key_scope(self, *parts: str | int) -> _KeyScope:
+        """Prefix every explicit ``key=`` inside the block (M4).
+
+        The record-editor boilerplate this kills: hand-writing
+        ``key=f"name-{record_id}"`` on every field so drafts stay
+        per-record. Scope once instead::
+
+            with page.key_scope(selected["id"]):
+                with page.form(on_submit=save, key="edit"):
+                    name = page.text_input("Project name", ...)
+                    page.submit_button("Save")
+
+        The form's key becomes ``<id>--edit``; fields and the submit
+        button inside a keyed form need no ``key=`` at all — theirs
+        derive from the form key plus a slug of their label
+        (``<id>--edit--project-name``). Parts are slugified
+        (lowercase, non-alphanumerics become ``-``), so record ids
+        with spaces or punctuation are safe; a part that slugifies
+        to nothing raises ``ValueError``. Scopes nest and compose.
+        Elements without ``key=`` outside a keyed form keep their
+        positional identity, and manual keys outside any scope are
+        unchanged — existing apps render identical trees.
+
+        Nest the ``with`` blocks as shown: do not combine them into
+        ``with page.key_scope(...), page.form(...)`` — the form node
+        is created when ``page.form(...)`` is *called*, before the
+        scope is entered, so its key would escape the scope.
+        """
+        if not parts:
+            raise ValueError("key_scope needs at least one part, e.g. page.key_scope(record_id)")
+        slugs: list[str] = []
+        for part in parts:
+            if isinstance(part, bool) or not isinstance(part, (str, int)):
+                raise ValueError(f"key_scope parts must be strings or ints: {part!r}")
+            slug = _slug(str(part))
+            if not slug:
+                raise ValueError(f"key_scope part {part!r} contains no letters or digits to key by")
+            slugs.append(slug)
+        return _KeyScope(self, "--".join(slugs))
+
+    def _scoped_key(self, key: str) -> str:
+        return "--".join([*self._key_scopes, key]) if self._key_scopes else key
+
+    def _element_id(self, key: str | None, *, scoped: bool = True) -> str:
         """Derive an element id: ``key-<key>`` when keyed, else positional."""
         if key is None:
             element_id = f"el-{self._next_index}"
@@ -288,10 +569,32 @@ class Page:
             raise ValueError(
                 f"key must be a non-empty string of letters, digits, '-' or '_': {key!r}"
             )
-        if key in self._keys:
-            raise ValueError(f"duplicate key {key!r} in one render; keys must be unique")
-        self._keys.add(key)
-        return f"key-{key}"
+        effective = self._scoped_key(key) if scoped else key
+        if effective in self._keys:
+            raise ValueError(f"duplicate key {effective!r} in one render; keys must be unique")
+        self._keys.add(effective)
+        return f"key-{effective}"
+
+    def _derived_form_key(self, label: str) -> str | None:
+        """Key for an unkeyed field/submit inside a keyed form (M4).
+
+        ``<form key>--<label slug>``; ``None`` when the enclosing
+        form has no key (positional identity, as before). The form
+        key stored at form creation already carries any key scope,
+        so the derived key must not be scoped again.
+        """
+        if not self._form_stack:
+            return None
+        form_key = self._forms[self._form_stack[-1]].get("key")
+        if form_key is None:
+            return None
+        slug = _slug(label)
+        if not slug:
+            raise ValueError(
+                f"cannot derive a field key from label {label!r} inside keyed "
+                "form; give the field an explicit key="
+            )
+        return f"{form_key}--{slug}"
 
     def _add_node(
         self,
@@ -360,7 +663,15 @@ class Page:
         derivation (``_peek_id``), which could silently disagree with
         the id the element actually got.
         """
-        element_id = self._element_id(key)
+        if key is None:
+            derived = self._derived_form_key(label)
+            element_id = (
+                self._element_id(derived, scoped=False)
+                if derived is not None
+                else self._element_id(None)
+            )
+        else:
+            element_id = self._element_id(key)
         current = self._session.inputs.get(element_id, default)
         if sanitize is not None:
             cleaned = sanitize(current)
@@ -1127,7 +1438,7 @@ class Page:
         which works on the real allocated id.)
         """
         if key is not None:
-            return f"key-{key}"
+            return f"key-{self._scoped_key(key)}"
         return f"el-{self._next_index}"
 
     # -- forms & validation (Phase 4) -------------------------------------------
@@ -1198,6 +1509,9 @@ class Page:
             "labels": {},
             "on_submit": on_submit,
             "error_summary": error_summary,
+            # Effective (scope-prefixed) key, for M4 field-key
+            # derivation; None keeps fields positional as before.
+            "key": self._scoped_key(key) if key is not None else None,
         }
         return _FormContainer(self, node["children"], form_id)
 
@@ -1226,7 +1540,17 @@ class Page:
         if disabled:
             props["disabled"] = True
         _style_props(props, classes, style)
-        if disabled:
+        # Unkeyed submit inside a keyed form derives its key like a
+        # field does (M4); the derived key is already scope-complete.
+        derived = self._derived_form_key(label) if key is None else None
+        if derived is not None:
+            element_id = self._element_id(derived, scoped=False)
+            node = {"type": "submit_button", "id": element_id, "props": props}
+            self._stack[-1].append(node)
+            if not disabled:
+                self._elements[element_id] = "submit_button"
+                self._handlers[element_id] = {}
+        elif disabled:
             node = self._add_node("submit_button", props, key=key)
             element_id = str(node["id"])
         else:
@@ -1280,7 +1604,12 @@ class Page:
         """
         if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
             raise ValueError(f"max_bytes must be a positive int: {max_bytes!r}")
-        element_id = self._element_id(key)
+        derived = self._derived_form_key(label) if key is None else None
+        element_id = (
+            self._element_id(derived, scoped=False)
+            if derived is not None
+            else self._element_id(key)
+        )
         metadata = self._session.inputs.get(element_id)
         props: dict[str, Any] = {"label": label, "value": metadata, "max_bytes": max_bytes}
         if accept is not None:
@@ -1710,6 +2039,7 @@ class App:
         title: str = "Zolvane App",
         theme: str = "system",
         *,
+        design: Design | None = None,
         max_sessions: int = 1000,
         max_sessions_per_client: int = 100,
         max_upload_bytes_per_session: int = 50_000_000,
@@ -1725,6 +2055,14 @@ class App:
         (default — follow the visitor's ``prefers-color-scheme``),
         ``"light"`` or ``"dark"``. A visitor's own toggle choice (kept in
         ``localStorage``) overrides it after their first visit.
+
+        ``design`` (M4, additive) is an optional :class:`Design` of
+        typed tokens for one-change branding —
+        ``App(design=ui.Design(accent="#0f766e", radius="rounded"))``
+        re-skins every component in both themes through the
+        existing CSS variables, with the derived accent family
+        contrast-checked at construction. ``None`` (default) and
+        ``Design()`` render exactly as before.
 
         The keyword-only limits are the Phase 6 resource caps enforced
         by the server (see docs/THREAT_MODEL.md and ADR 0009):
@@ -1807,8 +2145,11 @@ class App:
         """
         if theme not in _THEMES:
             raise ValueError(f"theme must be one of {_THEMES}: {theme!r}")
+        if design is not None and not isinstance(design, Design):
+            raise TypeError(f"design must be a zolvane.Design or None: {design!r}")
         self.title = title
         self.theme = theme
+        self.design = design
         self.max_sessions = _positive_limit("max_sessions", max_sessions)
         self.max_sessions_per_client = _positive_limit(
             "max_sessions_per_client", max_sessions_per_client
@@ -1904,6 +2245,10 @@ class App:
         builder(page)
         tree, handlers, elements, input_specs, forms, submit_forms, stream_targets = page._build()
         tree["theme"] = self.theme
+        if self.design is not None:
+            design_tokens = self.design.tokens()
+            if design_tokens:
+                tree["design"] = design_tokens
         session.tree = tree
         session.handlers = handlers
         session.elements = elements

@@ -15,7 +15,13 @@ session — a second browser gets its own gallery.
 
 import zolvane as ui
 
-app = ui.App(title="Zolvane Gallery", theme="system")
+# One-change branding (M4): a teal accent + rounded corners re-skin
+# every component below in both themes — no custom CSS anywhere.
+app = ui.App(
+    title="Zolvane Gallery",
+    theme="system",
+    design=ui.Design(accent="#0f766e", radius="rounded"),
+)
 
 # A tiny inline SVG (data URI) so the example needs no network or files.
 LOGO = (
@@ -117,6 +123,25 @@ def gallery(page: ui.Page) -> None:
             variant="secondary",
             on_click=lambda: page.announce("Announcement sent to screen readers."),
         )
+
+    page.heading("Pattern: record form", level=2)
+    page.text(
+        "A keyed form with error summary and dirty indicator. Fields "
+        "derive their keys from the form key and label — clear the "
+        "name and save to see the summary; type to see the dirty line."
+    )
+
+    def save_profile() -> None:
+        page.toast("Profile saved.", variant="success")
+        page.announce("Profile saved.")
+
+    with page.key_scope("profile"):  # noqa: SIM117 - scope wraps the form
+        with page.form(
+            on_submit=save_profile, key="edit", error_summary=True, dirty_indicator=True
+        ):
+            page.text_input("Display name", value="Ada", validate=ui.validators.required())
+            page.select("Role", ["Admin", "Editor", "Viewer"], value="Editor")
+            page.submit_button("Save profile")
 
     page.heading("Data table", level=2)
     page.table(PLANETS)

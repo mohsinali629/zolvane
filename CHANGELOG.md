@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **M4 first slice — key helpers, typed design tokens, patterns
+  (ADR 0017):** `page.key_scope(record_id)` prefixes explicit keys
+  inside the block, and unkeyed fields/submit inside a keyed form
+  derive keys from the form key + label slug, so record editors
+  need no per-field `key=f"name-{id}"` boilerplate (the Project
+  Inbox migrated; drafts stay per-record). `ui.Design(accent=...,
+  accent_dark=..., radius=..., density=...)` passed as
+  `App(design=...)` re-skins every component in both themes
+  through the existing CSS variables — the accent family is
+  derived deterministically and contrast-checked at construction
+  (button label/badge ≥ 4.5:1, focus ring ≥ 3:1), failing loudly
+  with measured ratios. New docs: [PATTERNS.md](docs/PATTERNS.md)
+  copy-paste recipes tied to runnable examples, and
+  [SUPPORT.md](docs/SUPPORT.md) stating what is actually verified
+  (desktop window still unverified). The gallery brands itself via
+  `ui.Design` and shows the record-form pattern. Additive only;
+  apps using neither feature render identical trees.
+
 - **Desktop mode (spike, ADR 0016):** `app.run_desktop()` and
   `zolvane desktop app.py` run an app in a native pywebview window
   (WebView2 / WKWebView / GTK-WebKit or Qt). pywebview is an

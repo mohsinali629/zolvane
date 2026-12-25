@@ -18,6 +18,12 @@ export interface UITree {
   type: string;
   /** The app's initial theme ("system" | "light" | "dark"), set by the server. */
   theme?: string;
+  /**
+   * Typed design-token overrides (M4, `App(design=ui.Design(...))`):
+   * per-theme `--zv-*` CSS variable values derived and
+   * contrast-checked server-side. Absent when the app uses defaults.
+   */
+  design?: Partial<Record<"light" | "dark", Record<string, string>>>;
   children: UINode[];
 }
 

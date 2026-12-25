@@ -9,12 +9,13 @@ here, or the test suite fails._
 import zolvane as ui
 ```
 
-The package exports exactly six names (`zolvane.__all__`):
+The package exports exactly seven names (`zolvane.__all__`):
 
 | Name | Kind |
 | ---- | ---- |
 | `App` | The application object: pages, theme, resource limits, auth hook |
 | `AuthRequest` | The request view handed to an `App(auth=...)` hook (M3a) |
+| `Design` | Typed design tokens for one-change branding (M4) |
 | `Page` | The per-render builder object passed to page functions |
 | `UploadedFile` | A file uploaded by a session's browser |
 | `validators` | The `zolvane.validators` module (form field validators) |
@@ -72,6 +73,7 @@ App(
     title: str = "Zolvane App",
     theme: str = "system",
     *,
+    design: Design | None = None,
     max_sessions: int = 1000,
     max_sessions_per_client: int = 100,
     max_upload_bytes_per_session: int = 50_000_000,
@@ -92,6 +94,12 @@ Parameters:
   visitor's `prefers-color-scheme`), `"light"` or `"dark"`. Anything
   else raises `ValueError`. A visitor's own toggle choice (kept in
   the browser's `localStorage`) overrides it after their first visit.
+- `design` — optional `Design` of typed tokens for one-change
+  branding (M4): `App(design=ui.Design(accent="#0f766e",
+  radius="rounded"))` re-skins every component in both themes
+  through the existing CSS variables, no custom CSS. `None`
+  (default) and `Design()` render exactly as before. See `Design`
+  below and ADR 0017.
 - `max_sessions` — maximum number of simultaneously live sessions.
   Session creation beyond the cap is refused with HTTP 503; expired
   sessions are reaped before counting.
@@ -148,7 +156,8 @@ are also readable as attributes: `app.title`, `app.theme`,
 `app.max_upload_bytes_per_session`, `app.max_stream_chars`,
 `app.max_concurrent_streams`, `app.auth`,
 `app.max_sessions_per_principal`, `app.session_idle_timeout`,
-`app.session_max_lifetime`, `app.session_rotation_interval`.
+`app.session_max_lifetime`, `app.session_rotation_interval`,
+`app.design`.
 
 ### `AuthRequest`
 
@@ -160,6 +169,38 @@ value or `None`. Header/cookie values are credentials — never log
 them. The hook must be cheap: it runs on every WebSocket message
 and SSE keep-alive re-check as well as at creation (cache inside
 the hook if it consults a database).
+
+### `Design`
+
+Typed design tokens, passed as `App(design=...)`. Every field is
+optional; unset fields keep the framework defaults.
+
+```
+Design(
+    accent: str | None = None,
+    accent_dark: str | None = None,
+    radius: str | None = None,
+    density: str | None = None,
+)
+```
+
+- `accent` — brand colour as hex (`"#0f766e"`, short `"#45c"` also
+  accepted). Hover, soft, on-accent and focus-ring tokens are
+  derived for the light theme, and a lightened variant is derived
+  for the dark theme. The derived families are contrast-checked at
+  construction (button label and badge text ≥ 4.5:1, focus ring
+  ≥ 3:1, WCAG 2.2 AA); a failing colour raises `ValueError` with
+  the measured ratios.
+- `accent_dark` — explicit dark-theme accent instead of the derived
+  lightening; checked the same way.
+- `radius` — `"sharp"` | `"rounded"` | `"pill"` corner scale
+  (default 4/8/12 px).
+- `density` — `"compact"` (36 px controls) | `"comfortable"`
+  (40 px, default) | `"touch"` (44 px).
+
+Invalid values raise `ValueError` at construction. `Design` is a
+frozen dataclass; `design.tokens()` returns the per-theme
+CSS-variable overrides the server sends on the tree.
 
 ### Methods
 
@@ -616,6 +657,11 @@ with page.form(on_submit=save):
     page.submit_button("Save")
 ```
 
+With a `key=` on the form, unkeyed fields and the submit button
+derive their keys from the form key plus a slug of their label
+(M4) — see `page.key_scope(...)` below. An unkeyed form keeps
+positional fields, exactly as before.
+
 #### `page.submit_button(label, variant="primary", disabled=False, *, key=None, classes=None, style=None)`
 
 Add the submit button for the enclosing `page.form(...)`. Must be
@@ -623,6 +669,33 @@ called inside a `with page.form(...)` block (else `ValueError`).
 Clicking it makes the frontend collect the form subtree's current
 input values and fire the form's `submit` event. `variant` and
 `disabled` behave as on `page.button`. Returns `None`.
+
+#### `page.key_scope(*parts)`
+
+Context manager prefixing every explicit `key=` built inside it
+(M4) — the record-editor pattern without per-field key
+boilerplate:
+
+```python
+with page.key_scope(selected["id"]):
+    with page.form(on_submit=save, key="edit",
+                   error_summary=True, dirty_indicator=True):
+        name = page.text_input("Project name", value=selected["name"])
+        page.submit_button("Save changes")
+```
+
+The form's id is `key-<id>--edit`; unkeyed fields and the submit
+button inside a keyed form derive keys from the form key plus a
+label slug (`key-<id>--edit--project-name`), so each record's
+drafts stay separate. Parts (strings or ints) are slugified —
+lowercase, non-alphanumerics become `-` — and scopes nest and
+compose. A part with no letters or digits raises `ValueError`, as
+does calling with no parts. Explicit `key=` always wins over
+derivation; renaming a label changes a derived identity (like
+renaming a manual key), and duplicate labels in one keyed form
+raise the duplicate-key error. Elements without `key=` outside a
+keyed form keep positional identity, and manual keys outside any
+scope are unchanged.
 
 ---
 

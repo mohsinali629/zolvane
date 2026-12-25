@@ -72,7 +72,11 @@ def _id_parents(tree: Tree) -> dict[str, str] | None:
 
 def diff_trees(old: Tree, new: Tree) -> list[Op] | None:
     """Diff two UI trees; ``None`` means "fall back to the full tree"."""
-    if old.get("type") != new.get("type") or old.get("theme") != new.get("theme"):
+    if (
+        old.get("type") != new.get("type")
+        or old.get("theme") != new.get("theme")
+        or old.get("design") != new.get("design")
+    ):
         return None
     old_parents = _id_parents(old)
     new_parents = _id_parents(new)
