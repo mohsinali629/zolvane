@@ -50,8 +50,8 @@ pre-built and ships inside the Python package.
   `pip install 'zolvane[desktop]'` then `app.run_desktop()` or
   `zolvane desktop app.py` runs the same app in a native window
   (pywebview), served on loopback behind a per-launch secret gate.
-  The core install pulls no GUI toolkit. Preview: not yet verified
-  in a real window on Windows/macOS/Linux.
+  The core install pulls no GUI toolkit. Preview: real window
+  verified on Windows (2026-12-25); macOS/Linux unverified.
 
 ## Quickstart
 

@@ -42,7 +42,7 @@ A real pywebview window has **not** been verified on any OS:
 
 | Platform | Webview | Status |
 | -------- | ------- | ------ |
-| Windows | WebView2 | Window unverified — smoke test pending |
+| Windows | WebView2 | Window verified 2026-12-25 (rendering + interaction, maintainer smoke) |
 | macOS | WKWebView | Window unverified |
 | Linux | GTK/WebKit or Qt | Window unverified; system libraries required beyond pip |
 

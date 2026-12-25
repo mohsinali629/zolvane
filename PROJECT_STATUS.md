@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b7 published to PyPI — desktop preview + M4 first slice, both independent-review PASS; install-from-PyPI verified, desktop real window still unverified)_
+_Last updated: 2026-12-25 (0.1.0b7 published to PyPI — desktop preview + M4 first slice, both independent-review PASS; install-from-PyPI verified; desktop real window verified on Windows 2026-12-25 by maintainer smoke, macOS/Linux unverified)_
 
 ## Current phase
 
