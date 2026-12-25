@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (M1c reference experience built locally on top of 0.1.0b4 on TestPyPI; independent review pending; real PyPI pending maintainer go-ahead)_
+_Last updated: 2026-12-25 (0.1.0b5 prepared for TestPyPI after M1c closed with independent reviewer PASS; 0.1.0b4 on TestPyPI until upload, real PyPI pending maintainer go-ahead)_
 
 ## Current phase
 
@@ -1048,8 +1048,8 @@ test-suite and a coverage-pragma comment only).
   to TestPyPI uses the maintainer's token; real PyPI still needs
   its own explicit go-ahead.
 
-- **M1c — reference experience (2026-12-25, built locally,
-  independent review pending):** design tokens completed (motion
+- **M1c — reference experience (2026-12-25, independent review
+  PASS):** design tokens completed (motion
   90/150/200 ms driving all transitions + modal/toast entrances,
   removed under `prefers-reduced-motion`; 40 px control height;
   completed spacing scale; semantic canvas/layer/action/selection
@@ -1073,6 +1073,22 @@ test-suite and a coverage-pragma comment only).
   live-region timing, dirty-indicator layout at 320/390 px and
   200% text, and border visual weight need Chromium verification;
   no real screen-reader testing.
+
+- **0.1.0b5 release prep (2026-12-25):** version bumped
+  0.1.0b4 → 0.1.0b5; CHANGELOG `[Unreleased]` moved under
+  `## [0.1.0b5] - 2026-12-25` with a visual-change callout
+  (stronger control borders, darker light focus ring, 40 px
+  minimum control height, short transitions removed under
+  `prefers-reduced-motion`) and the upload rotation-adoption
+  fix recorded under Fixed; GUIDE/SECURITY/API truth pass (b4 on
+  TestPyPI today, b5 prepared, nothing on real PyPI); README
+  status line stays version-neutral. Wheel + sdist built into
+  `dist/` alongside the older artifacts and `twine check`
+  passed; packaging suite and fresh-venv install smoke from the
+  b5 wheel verified (see release report). **b5 is prepared and
+  verified locally, not published** — upload to TestPyPI uses
+  the maintainer's token; real PyPI still needs its own explicit
+  go-ahead.
 
 ## Test status
 
@@ -1357,10 +1373,13 @@ checks use `trust_env=False` / `proxy=None` for their clients.
 
 ## Next actions
 
-1. **Real PyPI release (maintainer only):** 0.1.0b4 was published
-   to TestPyPI on 2026-12-25 (wheel 163,510 B, sdist 400,401 B;
-   M2/M3 changes, each independently reviewed) and
-   install-from-TestPyPI verified in a fresh venv. Real PyPI
+1. **Publish 0.1.0b5 to TestPyPI (maintainer only):** b5
+   artifacts are built and verified locally in `dist/`
+   (2026-12-25; M1c changes, independently reviewed PASS).
+   TestPyPI currently serves 0.1.0b4 until the b5 upload lands;
+   the upload itself uses the maintainer's TestPyPI token. After
+   upload: fresh-venv install-from-TestPyPI smoke, then flip
+   GUIDE/PROJECT_STATUS status wording. Real PyPI
    (pypi.org API token — a separate account from TestPyPI) still
    needs its own explicit go-ahead.
 2. Push the Batch A changes to `mohsinali629/zolvane` and upload

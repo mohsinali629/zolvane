@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b5] - 2026-12-25
+
+M1c reference-experience release: design tokens (motion,
+contrast, control sizing) and additive components for the Project
+Inbox workflow (`alert`, `empty_state`, `announce`, selected
+buttons, form error summary and dirty indicator). Independently
+reviewed (real-browser Chromium checks included, PASS) before
+this release was prepared. `0.1.0b5` is prepared for TestPyPI
+(`0.1.0b4` is the version on TestPyPI until the b5 upload;
+nothing is on real PyPI yet).
+
+> **Visual change vs 0.1.0b4:** existing apps will look slightly
+> different with no code changes — essential control borders are
+> stronger (inputs, selects, secondary buttons), the light-theme
+> focus ring is darker (iris accent, 5.37:1; was 2.98:1, below
+> the WCAG 3:1 non-text threshold), buttons/inputs/selects have a
+> 40 px minimum height, and components gain short transitions
+> (90/150/200 ms motion tokens), all removed under
+> `prefers-reduced-motion`.
+
 ### Added
 
 - **Reference-experience components (M1c):** additive
@@ -43,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed from the CSS by the test suite. Existing apps see
   slightly stronger control borders, a darker light focus ring,
   40 px minimum control height, and short transitions.
+
+### Fixed
+
+- **Upload session-rotation adoption:** the frontend node view
+  dropped the session-id callback, so upload responses could not
+  adopt a rotated session id (M3b intent); the environment is now
+  threaded through whole.
 
 ## [0.1.0b4] - 2026-12-25
 
