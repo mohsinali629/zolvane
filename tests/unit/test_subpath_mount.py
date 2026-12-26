@@ -27,8 +27,8 @@ import zolvane as ui
 from zolvane.server import _mounted_index_html, create_app
 
 
-def make_app() -> ui.App:
-    app = ui.App(title="Mounted")
+def make_app(**kwargs: object) -> ui.App:
+    app = ui.App(title="Mounted", **kwargs)  # type: ignore[arg-type]
 
     @app.page("/")
     def home(page: ui.Page) -> None:
@@ -63,14 +63,16 @@ def frontend_dist(tmp_path: Path) -> Path:
     return dist
 
 
-def mounted_client(frontend_dist: Path, prefix: str = "/ui") -> TestClient:
+def mounted_client(
+    frontend_dist: Path, prefix: str = "/ui", app: ui.App | None = None
+) -> TestClient:
     async def host_home(request):  # type: ignore[no-untyped-def]
         return JSONResponse({"host": True})
 
     parent = Starlette(
         routes=[
             Route("/", host_home),
-            Mount(prefix, app=create_app(make_app(), frontend_dist=frontend_dist)),
+            Mount(prefix, app=create_app(app or make_app(), frontend_dist=frontend_dist)),
         ]
     )
     return TestClient(parent)
@@ -95,7 +97,7 @@ def test_deep_link_shell_is_prefix_aware(frontend_dist: Path) -> None:
     assert 'content="/ui"' in response.text
 
 
-def test_session_tree_websocket_sse_and_upload_under_prefix(
+def test_session_tree_websocket_and_upload_under_prefix(
     frontend_dist: Path,
 ) -> None:
     client = mounted_client(frontend_dist)
@@ -114,16 +116,30 @@ def test_session_tree_websocket_sse_and_upload_under_prefix(
         reply = websocket.receive_json()
         assert reply["type"] in {"tree", "patch"}
 
-    with client.stream("GET", f"/ui/api/sessions/{session_id}/events") as events:
-        assert events.status_code == 200
-        assert events.headers["content-type"].startswith("text/event-stream")
-
     upload = client.post(
         f"/ui/api/sessions/{session_id}/upload?element_id=key-file",
         files={"file": ("hello.txt", b"hello", "text/plain")},
         data={"element_id": "key-file"},
     )
     assert upload.status_code == 200
+
+
+def test_sse_under_prefix(frontend_dist: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Separate short-idle app so the stream ends by itself: closing a
+    # TestClient stream whose generator is blocked on the keep-alive
+    # wait hangs on Python 3.10 (anyio portal cancellation), which
+    # once stalled CI for the full 30-minute session idle timeout.
+    import zolvane.server as server
+
+    monkeypatch.setattr(server, "_SSE_KEEPALIVE_SECONDS", 0.05)
+    client = mounted_client(frontend_dist, app=make_app(session_idle_timeout=0.2))
+    created = client.post("/ui/api/sessions", json={"path": "/", "protocol": 3})
+    session_id = created.json()["session_id"]
+    with client.stream("GET", f"/ui/api/sessions/{session_id}/events") as events:
+        assert events.status_code == 200
+        assert events.headers["content-type"].startswith("text/event-stream")
+        body = "".join(events.iter_text())  # ends when session expires
+    assert "keep-alive" in body or body == ""
 
 
 def test_health_under_prefix_and_host_app_untouched(frontend_dist: Path) -> None:
