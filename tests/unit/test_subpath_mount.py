@@ -172,3 +172,12 @@ def test_log_redaction_still_covers_prefixed_paths() -> None:
     redacted = redact_session_ids(line)
     assert "SECRETID123" not in redacted
     assert "/ui/api/sessions/<redacted>/tree" in redacted
+
+
+def test_hostile_root_path_does_not_rewrite_shell() -> None:
+    from zolvane.server import _mounted_index_html
+
+    html = '<head></head><script src="/assets/app.js"></script>'
+    for hostile in ("//evil.example", "https://evil.example", "/\\evil"):
+        assert _mounted_index_html(html, hostile) == html
+    assert "/ui/assets/app.js" in _mounted_index_html(html, "/ui")

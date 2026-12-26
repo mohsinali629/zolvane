@@ -1120,7 +1120,17 @@ def _mounted_index_html(index_html: str, root_path: str) -> str:
     never from the request line.
     """
     base = root_path.rstrip("/")
-    if not base:
+    # Mirror the frontend's resolveBase validation: only a plain
+    # absolute path may prefix asset refs. A protocol-relative or
+    # scheme-bearing root_path (operator misconfiguration) must not
+    # rewrite the shell to another host.
+    if (
+        not base
+        or not base.startswith("/")
+        or base.startswith("//")
+        or "://" in base
+        or "\\" in base
+    ):
         return index_html
     escaped = html.escape(base, quote=True)
     rewritten = index_html.replace('src="/', f'src="{escaped}/').replace(
