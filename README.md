@@ -124,6 +124,9 @@ One process, one worker — sessions live in process memory. Run
 (nginx config, systemd unit and a Docker example included) — see
 [Deploying Zolvane](docs/DEPLOYMENT.md) for the full guide, including
 the single-worker limitation and the health check (`GET /health`).
+Embedding under a subpath inside a larger Starlette/FastAPI app is
+supported via `zolvane.server.create_app(app)` — see the
+[guide](docs/GUIDE.md#embedding-under-a-subpath-starlette--fastapi).
 
 ## Limitations, honestly
 

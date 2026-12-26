@@ -71,6 +71,7 @@ import {
   radioKeyAction,
   typeaheadIndex,
 } from "./keyboard";
+import { withBase } from "./base";
 import type { ClientEventMessage, SendEvent, UINode, UITree } from "./types";
 
 export function eventMessageFor(
@@ -1360,7 +1361,9 @@ function FileUploadNode({ node, env }: { node: UINode; env: ViewEnv }) {
         // server can apply its Content-Length size pre-check to this
         // element's limit before parsing the multipart body.
         const response = await fetch(
-          `/api/sessions/${env.sessionId}/upload?element_id=${encodeURIComponent(node.id)}`,
+          withBase(
+            `/api/sessions/${env.sessionId}/upload?element_id=${encodeURIComponent(node.id)}`,
+          ),
           {
             method: "POST",
             body,

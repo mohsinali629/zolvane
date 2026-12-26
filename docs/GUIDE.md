@@ -638,6 +638,38 @@ Production deployment — nginx (WebSocket upgrade + unbuffered SSE),
 systemd, and a Docker example — is covered in
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
+#### Embedding under a subpath (Starlette / FastAPI)
+
+A Zolvane app can live under a path prefix inside a larger ASGI
+application. `zolvane.server.create_app(app)` returns the ASGI
+callable to mount:
+
+```python
+import zolvane as ui
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from zolvane.server import create_app
+
+app = ui.App(title="Embedded")
+
+@app.page("/")
+def home(page: ui.Page) -> None:
+    page.heading("Hello from under /ui")
+
+host = Starlette(routes=[Mount("/ui", app=create_app(app))])
+```
+
+With FastAPI the same callable goes to `host.mount("/ui",
+create_app(app))` — FastAPI is not a Zolvane dependency; mounting
+uses the standard ASGI `root_path` mechanism either way. The shell,
+static assets, session API, WebSocket, SSE stream and uploads all
+resolve under the prefix, and page paths stay unprefixed in your
+code (`@app.page("/")` above serves at `/ui/`). The single-worker,
+in-memory-state limitation applies unchanged: the host process owns
+the sessions. `create_app` is the embedding entry point; it is not
+part of the frozen v1 component API, so its signature may evolve in
+minor releases.
+
 ### Desktop apps
 
 The same app can run in a native desktop window instead of a

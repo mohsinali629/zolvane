@@ -35,11 +35,10 @@ yet, so:
 ## Option A — run it directly
 
 The simplest deployment: install the package and run the CLI.
-Zolvane is in beta on TestPyPI (plain `pip install zolvane` arrives
-with the PyPI release):
+Zolvane is in beta on PyPI:
 
 ```bash
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane
+pip install zolvane
 zolvane run app.py --host 0.0.0.0 --port 8000
 ```
 

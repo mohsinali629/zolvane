@@ -23,9 +23,19 @@ in sync with Python-side component state over a persistent connection.
 
 ## Backend (Python)
 
-- **ASGI server:** Starlette, served by Uvicorn. FastAPI is not a dependency;
-  the app object is a standard ASGI callable, so Zolvane apps can be mounted
-  inside larger Starlette or FastAPI applications.
+- **ASGI server:** Starlette, served by Uvicorn. FastAPI is not a dependency.
+  `zolvane.server.create_app(app)` returns a standard ASGI callable, so a
+  Zolvane app can be mounted under a subpath inside a larger Starlette or
+  FastAPI application (`Mount("/ui", app=create_app(app))` /
+  `app.mount("/ui", create_app(zolvane_app))`). Mounting is
+  `root_path`-aware end to end (ADR 0020): the served shell's asset URLs
+  are prefixed, a `zv-base` meta tag carries the prefix to the frontend
+  (its API/WebSocket/SSE/upload URLs and session page path are built
+  relative to it), and API responses keep `Cache-Control: no-store`.
+  Covered by `tests/unit/test_subpath_mount.py` via Starlette `Mount`
+  (the ASGI mechanism FastAPI's `mount` uses; FastAPI itself is not a
+  dependency and is not directly tested). `create_app` is the embedding
+  entry point; it is not part of the frozen v1 component API.
 - **Modules (as built):**
   - `zolvane.app` — `App` (page registration, rendering, app theme) and
     `Page` (the per-render builder: the full component library —

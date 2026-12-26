@@ -2,7 +2,7 @@
 
 What is actually verified, stated plainly. "Supported" here means
 exercised by the test suite or CI on that platform — not merely
-expected to work. Last updated 2026-12-25 (M4 first slice).
+expected to work. Last updated 2026-12-26 (subpath mount).
 
 ## Python
 
@@ -50,6 +50,14 @@ Theme choice and session restore do not persist across desktop
 launches (private-mode storage). No installer/executable packaging.
 
 ## Deployment shape
+
+- **Subpath mount supported and tested.** `zolvane.server.create_app(app)`
+  can be mounted under a prefix (e.g. `/ui`) inside a larger Starlette
+  application — shell, assets, session API, WebSocket, SSE and uploads
+  all resolve under the prefix (`tests/unit/test_subpath_mount.py`).
+  FastAPI's `app.mount(...)` uses the same ASGI `root_path` mechanism,
+  but FastAPI is not a dependency and is not directly tested.
+  `create_app` is outside the frozen v1 component API.
 
 - **One worker, in-memory state.** Sessions, uploads and stream
   buffers live in process memory; lost on restart; no multi-worker

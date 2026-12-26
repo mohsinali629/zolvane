@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Subpath mounting now actually works end to end (ADR 0020).**
+  The architecture docs claimed a Zolvane app could be mounted
+  inside a larger Starlette/FastAPI application, but the served
+  shell referenced root-absolute assets, the frontend called
+  root-absolute API/WebSocket/SSE/upload URLs, session creation
+  sent the prefixed pathname as the page path, and API responses
+  lost `Cache-Control: no-store` under a mount. Serving is now
+  `root_path`-aware: asset URLs are prefixed, a `zv-base` meta tag
+  carries the prefix to the frontend, and the no-store check
+  compares the path relative to `root_path`. Unmounted serving is
+  unchanged. Regression tests in `tests/unit/test_subpath_mount.py`
+  and `frontend/src/base.test.ts`.
+
 ## [0.1.0b9] - 2026-12-25
 
 Studio spike release: the dogfooded visual builder (ADR 0019,

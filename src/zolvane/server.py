@@ -626,7 +626,15 @@ class SecurityHeadersMiddleware:
                 headers.setdefault("x-content-type-options", "nosniff")
                 headers.setdefault("referrer-policy", "no-referrer")
                 headers.setdefault("content-security-policy", CONTENT_SECURITY_POLICY)
-                if str(scope.get("path", "")).startswith("/api/"):
+                # Under a subpath mount (or a root_path proxy) the
+                # scope path carries the prefix; compare the path
+                # relative to root_path so API responses keep
+                # no-store when mounted, e.g. /ui/api/sessions.
+                path = str(scope.get("path", ""))
+                root_path = str(scope.get("root_path", "") or "")
+                if root_path and path.startswith(root_path):
+                    path = path[len(root_path) :]
+                if path.startswith("/api/"):
                     headers.setdefault("cache-control", "no-store")
             await send(message)
 
@@ -1095,6 +1103,33 @@ npm run build</pre>
 <code>POST /api/sessions</code> with body <code>{{"path": "/"}}</code>.</p>
 </body>
 </html>"""
+
+
+def _mounted_index_html(index_html: str, root_path: str) -> str:
+    """Rewrite the built ``index.html`` for a subpath mount.
+
+    The Vite build emits root-absolute asset references
+    (``/assets/...``, ``/theme-init.js``), which 404 when the ASGI
+    app is mounted under a prefix (Starlette/FastAPI ``Mount``) or
+    served behind a proxy that sets ``root_path``. Prefix those
+    references with ``root_path`` and tell the frontend the prefix
+    via a ``zv-base`` meta tag (an inline script would break the
+    ``script-src 'self'`` CSP), so its API/WebSocket/SSE/upload
+    URLs are built under the same prefix. ``root_path`` is escaped
+    for attribute context; it comes from the mount/proxy config,
+    never from the request line.
+    """
+    base = root_path.rstrip("/")
+    if not base:
+        return index_html
+    escaped = html.escape(base, quote=True)
+    rewritten = index_html.replace('src="/', f'src="{escaped}/').replace(
+        'href="/', f'href="{escaped}/'
+    )
+    meta = f'<meta name="zv-base" content="{escaped}" />'
+    if "<head>" in rewritten:
+        return rewritten.replace("<head>", f"<head>\n    {meta}", 1)
+    return meta + rewritten
 
 
 def _discover_frontend_dist() -> Path | None:
@@ -2213,6 +2248,13 @@ def create_app(
             candidate = (dist / full_path).resolve()
             if candidate.is_relative_to(dist.resolve()) and candidate.is_file():
                 return FileResponse(candidate)
+        # Subpath mount / root_path proxy: the shell's asset URLs
+        # and the frontend's API base must carry the prefix (see
+        # _mounted_index_html). Unmounted serving is unchanged.
+        root_path = str(request.scope.get("root_path", "") or "")
+        if root_path:
+            index_html = (dist / "index.html").read_text(encoding="utf-8")
+            return HTMLResponse(_mounted_index_html(index_html, root_path))
         return FileResponse(dist / "index.html")
 
     async def health(request: Request) -> Response:

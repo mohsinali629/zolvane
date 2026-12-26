@@ -53,6 +53,7 @@ import {
   treeHasStreamOutput,
 } from "./patch";
 import { AnnounceRegion, type Announcement } from "./announce";
+import { appPath, withBase } from "./base";
 import { TreeView } from "./renderer";
 import { ToastRegion, type ToastItem } from "./toasts";
 import {
@@ -89,7 +90,7 @@ async function createSession(
   path: string,
   protocol = 3,
 ): Promise<CreatedSession> {
-  const response = await fetch("/api/sessions", {
+  const response = await fetch(withBase("/api/sessions"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // Protocol 3: patch replies (protocol 2) plus sequenced stream
@@ -115,7 +116,7 @@ interface FetchedTree {
 }
 
 async function fetchTree(sessionId: string): Promise<FetchedTree | null> {
-  const response = await fetch(`/api/sessions/${sessionId}/tree`);
+  const response = await fetch(withBase(`/api/sessions/${sessionId}/tree`));
   if (!response.ok) {
     return null;
   }
@@ -316,7 +317,7 @@ export default function App() {
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(
-      `${protocol}//${window.location.host}/ws/${sessionId}`,
+      `${protocol}//${window.location.host}${withBase(`/ws/${sessionId}`)}`,
     );
     socketRef.current = socket;
 
@@ -426,7 +427,7 @@ export default function App() {
         return;
       }
       eventSourceRef.current?.close();
-      const source = new EventSource(`/api/sessions/${id}/events`);
+      const source = new EventSource(withBase(`/api/sessions/${id}/events`));
       eventSourceRef.current = source;
       let opened = false;
       source.onopen = () => {
@@ -604,7 +605,7 @@ export default function App() {
     setBusyIds(new Set());
     void (async () => {
       try {
-        const created = await createSession(window.location.pathname);
+        const created = await createSession(appPath(window.location.pathname));
         if (unmountedRef.current) {
           return;
         }
@@ -681,7 +682,9 @@ export default function App() {
           commitTree(restored.tree);
           applyAppTheme(restored.tree.theme);
         } else {
-          const created = await createSession(window.location.pathname);
+          const created = await createSession(
+            appPath(window.location.pathname),
+          );
           if (cancelled) {
             return;
           }
