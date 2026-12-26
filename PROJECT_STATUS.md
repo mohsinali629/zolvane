@@ -1,6 +1,6 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-25 (0.1.0b9 published to PyPI — M6 Studio spike, independent-review PASS, install-from-PyPI verified; desktop real window verified on Windows, macOS/Linux unverified)_
+_Last updated: 2026-12-26 (0.1.0b10 prepared locally, not yet published — subpath mounting fix ADR 0020, independent-review PASS; 0.1.0b9 is the current PyPI release; desktop real window verified on Windows, macOS/Linux unverified)_
 
 ## Current phase
 

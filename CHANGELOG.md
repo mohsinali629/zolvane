@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0b10] - 2026-12-26
+
+Subpath mounting fix release (ADR 0020, independently reviewed
+PASS incl. Chromium verification mounted at `/ui` and nested
+paths).
+
 ### Fixed
 
 - **Subpath mounting now actually works end to end (ADR 0020).**
