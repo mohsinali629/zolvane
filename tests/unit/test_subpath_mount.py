@@ -139,7 +139,7 @@ def test_sse_under_prefix(frontend_dist: Path, monkeypatch: pytest.MonkeyPatch) 
         assert events.status_code == 200
         assert events.headers["content-type"].startswith("text/event-stream")
         body = "".join(events.iter_text())  # ends when session expires
-    assert "keep-alive" in body or body == ""
+    assert "keep-alive" in body
 
 
 def test_health_under_prefix_and_host_app_untouched(frontend_dist: Path) -> None:

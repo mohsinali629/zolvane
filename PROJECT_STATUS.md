@@ -1,73 +1,43 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-26 (0.1.0b10 published to PyPI — subpath mounting fix ADR 0020, independent-review PASS, install-from-PyPI verified; desktop real window verified on Windows, macOS/Linux unverified)_
+_Last updated: 2026-12-28 (0.1.0b10 on PyPI — subpath mounting ADR 0020; CI fully green, 10 jobs; desktop real window verified on Windows, macOS/Linux unverified)_
 
-## Current phase
+## Current state
 
-**Phase 10 — Quality gates & documentation: built and verified
-locally** (2026-12-09). Phase 9 was pushed and its CI run is
-fully green (all 7 jobs, including the pip-audit `security` job).
-Phase 10 delivered: (1) a **coverage gate** — `pytest-cov` in the
-dev extras, `[tool.coverage]` config in `pyproject.toml`, and
-`cli.py` coverage raised from **68% to 100%** with 13 new tests
-(the serve paths with `uvicorn.run` stubbed, the `--reload`
-factory, the browser-opener poll loop, the `__main__` guard, the
-loader's no-loader branch), taking the measured total from
-**88% to 91%**; the CI gate is `--cov-fail-under=90` (one point
-of headroom under the measured floor) and passes locally;
-(2) **README fixes** — the Quickstart's "not on PyPI" warning now
-precedes the install commands, with checkout-based install
-routes, and the development setup lists
-`ruff format --check src tests` as CI enforces; (3)
-**`.env.example`** documenting `ZOLVANE_HOST` / `ZOLVANE_PORT`;
-(4) **CI preparations in `.github/workflows/ci.yml`** — all
-`actions/*` references pinned to commit SHAs (resolved from the
-GitHub API: checkout v4.4.0, setup-python v5.6.0, setup-node
-v4.4.0) and two new jobs prepared: `browser` (Playwright/Chromium
-smoke against the packaged wheel; script
-`tests/browser/smoke_counter.py`) and `docker` (image build +
-`/health` smoke). The frozen v1 API is untouched. Verification:
-**286 passed, 6 skipped** on both Python 3.12 and CPython
-3.10.22; packaging tests not re-run in this phase (no packaging
-changes; the gated suite last ran green at Phase 9); vitest 49
-passed; ruff/format/mypy strict clean; wheel built
-(141,213 B) with `pytest-cov` present only in the dev extras.
-(The Phase 10 follow-up below re-ran everything after the
-staged-frontend fix: 286 passed, 7 skipped; packaging 7 passed;
-wheel unchanged at 141,213 B.)
-Stated plainly: **the ci.yml changes are prepared locally and
-take effect only when the maintainer uploads the file** —
-workflow files cannot be pushed by the automation. (First-run
-outcome, recorded in the Phase 10 follow-up milestone below: the
-`browser` job went green; the `docker` job failed on a real
-staged-frontend wheel-build bug, since fixed — and the follow-up
-CI run on the fixed head (2026-12-09) was fully green across all
-six jobs, so the Dockerfile is verified and its UNVERIFIED label
-is retired.)
-**Phase 11 — release track: beta prep complete** (2026-12-09;
-see the Phase 11 milestone below). The version is bumped to
-`0.1.0b1`, the CHANGELOG's Unreleased content moved under
-`## [0.1.0b1] - 2026-12-09`, release artifacts are built and
-verified, and the full battery is green. **`0.1.0b1` is
-published on TestPyPI** (2026-12-09,
-https://test.pypi.org/project/zolvane/0.1.0b1/) and a fresh-venv
-install from TestPyPI passed the serve smoke (Node unreachable:
-`/health` OK, real frontend at `/`). **PyPI has not been
-uploaded** — it awaits a second, separate maintainer go-ahead.
-**Batch A — release credibility** (2026-12-12, after the expert
-panel re-review scored the beta 8.5/10 and flagged the README as
-contradicting the beta status; see the Batch A milestone below):
-version bumped to **`0.1.0b2`**; README/docs truth pass (working
-TestPyPI install command first, limitations describe the real
-beta); classifier `2 - Pre-Alpha` → `4 - Beta`; both test-suite
-warnings eliminated (plus a tarfile warning in the packaging
-tests); dev extras migrated `httpx` → `httpx2`; **Python 3.14
-verified** (full suite green on CPython 3.14.10, all dependencies
-from wheels) with a prepared ci.yml (3.14 matrix entry + packaging
-job httpx2 fix) awaiting the maintainer's upload. **b2 is prepared
-and verified locally, not published**: TestPyPI still serves b1,
-PyPI still pending. No functional changes in b2 (docs, metadata,
-test-suite and a coverage-pragma comment only).
+**0.1.0b10 is the current release on PyPI** (published 2026-12-26;
+`pip install zolvane`). Release history: b3–b5 on TestPyPI,
+b6–b10 on real PyPI (b2 was prepared but superseded unpublished).
+b10 fixed subpath mounting (ADR 0020): the app can be mounted
+under a prefix in a Starlette host — assets, API, WebSocket, SSE
+and upload URLs follow the prefix, verified in Chromium mounted
+at `/ui` and nested paths. FastAPI's `app.mount` is the same ASGI
+mechanism but FastAPI itself is not a dependency and has not been
+directly tested.
+
+The master-plan milestones are closed with independent review:
+M0 baseline evidence, M1 accessible tabs/focus, log redaction and
+small-screen overflow, M1c design tokens and reference-experience
+components (alert/empty state/announce/error summary/dirty
+indicator), M2 patch path-copying and sequenced stream deltas,
+M3 auth hook plus session expiry/rotation, M4 patterns,
+`page.key_scope`, `ui.Design`, and the radio-group/switch/menu
+components (shipped in b8), the desktop spike (`zolvane desktop`,
+optional pywebview extra; real window verified on Windows,
+macOS/Linux unverified), and the M6 Studio spike (shipped in b9;
+see below). CI is fully green across 10 jobs (Python 3.10–3.14,
+frontend, packaging, pip-audit, Playwright browser smoke, Docker)
+— run #656. The landing page at https://zolvane.vercel.app/ is
+live at b10 and audited; the `zolvane` name is claimed on GitHub
+(org), npm (`@zolvane`) and Docker Hub. The name is kept by
+maintainer decision; that is not legal clearance.
+
+Current verified counts: **pytest 473 passed, 7 skipped** (the 7
+are the gated packaging tests, run separately and passing);
+**vitest 129 passed**. Honest gaps remain: single-worker,
+in-process sessions; session ids in WebSocket/SSE URLs (and
+therefore reverse-proxy logs); no built-in login (auth hook
+only); no real screen-reader testing; Firefox/Safari/Edge
+unverified (Chromium verified); FastAPI itself untested.
 
 ## Completed milestones
 
@@ -75,18 +45,15 @@ test-suite and a coverage-pragma comment only).
   Gradio, Shiny for Python, Reflex, Solara, Panel, Dash), architecture
   evaluation, five-name shortlist with collision checks.
 - **Naming** — **Zolvane** selected by the maintainer on 2026-12-01.
-  (Selection is not legal clearance: registrar, USPTO/EUIPO/WIPO register
-  checks and attorney review remain outstanding before any public
-  announcement.)
+  (Selection is not legal clearance; the name is kept by
+  maintainer decision.)
 - **Repository inspection (Mode B §B.1)** — target repo
   `mohsinali629/zolvane` initially contained only a `README.md`
   ("# zolvane") and one initial commit on `main`. It now contains
-  **all pushed phases through Phase 9** (Phase 9 pushed 2026-12-08,
-  head `50a260d`, with the full CI matrix green including the
-  pip-audit security job; the two connector-blocked files
-  `.github/workflows/ci.yml` and `frontend/package-lock.json`
-  were uploaded manually by the maintainer and verified
-  byte-for-byte — CI has been live since 2026-12-02).
+  the full project (CI has been live since 2026-12-02; the two
+  connector-blocked files `.github/workflows/ci.yml` and
+  `frontend/package-lock.json` were uploaded manually by the
+  maintainer and verified byte-for-byte).
 - **Phase 1 foundation files** — governance docs, `pyproject.toml`
   (hatchling, `src/` layout), CLI stub, React/TS/Vite frontend scaffold with
   design tokens, smoke tests, CI workflow, architecture docs, ADRs 0001–0004.
@@ -767,9 +734,7 @@ test-suite and a coverage-pragma comment only).
   build, as designed) is **byte-identical** to the direct wheel
   (same sha256) and passes the same install + serve smoke.
   **Status: published to TestPyPI on 2026-12-09** with the
-  maintainer's token and go-ahead (a first token was rejected by
-  TestPyPI with "invalid or non-existent authentication
-  information"; a fresh account-wide token succeeded). Fresh-venv
+  maintainer's go-ahead. Fresh-venv
   install from TestPyPI verified: version `0.1.0b1`, bundled
   frontend present, `/health` OK and the real frontend served
   with Node unreachable. PyPI upload still pending a second
@@ -1044,9 +1009,9 @@ test-suite and a coverage-pragma comment only).
   alongside the older artifacts and `twine check` passed;
   packaging suite 7 passed; fresh-venv install smoke from the b4
   wheel passed (version/CLI, counter served with Node off PATH).
-  **b4 is prepared and verified locally, not published** — upload
-  to TestPyPI uses the maintainer's token; real PyPI still needs
-  its own explicit go-ahead.
+  **b4 was prepared and verified locally, then published to
+  TestPyPI** (2026-12-25); real PyPI still needed its own
+  explicit go-ahead at that point.
 
 - **M1c — reference experience (2026-12-25, independent review
   PASS):** design tokens completed (motion
@@ -1085,10 +1050,9 @@ test-suite and a coverage-pragma comment only).
   status line stays version-neutral. Wheel + sdist built into
   `dist/` alongside the older artifacts and `twine check`
   passed; packaging suite and fresh-venv install smoke from the
-  b5 wheel verified (see release report). **b5 is prepared and
-  verified locally, not published** — upload to TestPyPI uses
-  the maintainer's token; real PyPI still needs its own explicit
-  go-ahead.
+  b5 wheel verified (see release report). **b5 was then
+  published to TestPyPI** (2026-12-25); real PyPI still needed
+  its own explicit go-ahead at that point.
 
 - **Desktop spike — pywebview shell (2026-12-25, independent review
   PASS for code/gate; real window unverified):** `app.run_desktop()` + `zolvane desktop app.py`
@@ -1128,31 +1092,63 @@ test-suite and a coverage-pragma comment only).
   developer trials (not doable by the builders), component-order-B
   gaps (radio/switch/menu), public-contract statement.
 
+- **M4 components — radio group, switch, menu (2026-12-25,
+  independent review PASS; shipped in 0.1.0b8):**
+  `page.radio_group` (APG radio keyboard model, form field,
+  server rejects out-of-options and disabled values),
+  `page.switch` (role=switch, immediate-effect semantics), and
+  `page.menu` (APG menu button; items are real tree nodes, so
+  dispatch checks cover them). ADR 0018. Honest gaps: menu popup
+  has no viewport flip/shift, no submenus; radio is vertical only.
+- **Desktop window verified on Windows (2026-12-25):** the
+  maintainer ran the real pywebview window (dark-theme rendering,
+  button clicks counted, clean close). macOS/Linux windows remain
+  unverified; no installer packaging.
+- **M6 Studio spike (2026-12-25, independent review PASS; shipped
+  in 0.1.0b9):** `examples/studio.py` — a visual builder written
+  as an ordinary Zolvane app (public API only, no new
+  dependencies): click-to-add palette of 11 core components,
+  canvas select/move/duplicate/delete, property editor, live
+  preview, JSON save/load, and export of a complete runnable app
+  whose rendered tree is test-proven equivalent to the design.
+  Spike limits, stated in the UI and ADR 0019: flat component
+  list (no nested containers/layout), click-to-add only (no
+  drag-and-drop), no file persistence, no handler editing
+  (exported handlers are named TODO stubs), no undo.
+- **Releases b6–b10 on PyPI (2026-12-25/26):** b6 first real-PyPI
+  release; b7 desktop preview + M4 slice; b8 M4 components; b9
+  Studio spike; b10 subpath-mounting fix (ADR 0020, root_path-
+  aware shell/frontend, validated server- and client-side;
+  Chromium-verified mounted, FastAPI itself untested). Each
+  install-from-PyPI verified. Landing page live at b10 and
+  audited; `zolvane` namespaces claimed on GitHub (org), npm
+  (`@zolvane`) and Docker Hub.
+
 ## Test status
 
-Verified locally on 2026-12-12 (Python 3.12.3, CPython 3.10.22 and CPython 3.14.10, Node v24.22.1, npm 10.9.4):
+Current counts verified locally on 2026-12-28 (Python 3.12.3, Node v24.22.1); CI run #656 fully green across 10 jobs (Python 3.10–3.14, frontend, packaging, pip-audit, Playwright browser smoke, Docker). Rows marked with a phase are the historical record of that phase:
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **286 passed, 7 skipped** (273 through Phase 9 + 13 Phase 10 CLI coverage tests; the 7 skipped are the gated packaging tests, run separately — the count grew by one with the Phase 10 follow-up's staged-frontend regression test). Same totals on Python 3.10.22 and CPython 3.14.10 (Batch A). **Zero warnings** — empty warnings summary on 3.12 and 3.10 (Batch A: guard-test RuntimeWarning, Starlette httpx deprecation and packaging tarfile warning all fixed at the root) |
-| Coverage | `pytest --cov=zolvane --cov-report=term-missing` (Python 3.12) | ✅ **91% total** (1,506 statements, 134 missed; Phase 10 baseline was 88% / 174 missed). Per file: `cli.py` **100%** (was 68%; the `__main__` guard line is subprocess-covered and pragma-annotated since Batch A), `app.py` 95%, `differ.py` 97%, `session.py` 98%, `validators.py` 91%, `server.py` 84%, `__init__.py` 100%. CI gate `--cov-fail-under=90` passes locally (91.10% on 3.12 and 3.10) |
-| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly — now pinned to the validation wording; **valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node** (Phase 10 follow-up regression test); sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting). Re-run in full for Batch A, 2026-12-12, warning-free |
+| Python tests | `pytest` | ✅ **473 passed, 7 skipped** (verified 2026-12-28; the 7 skipped are the gated packaging tests, run separately). CI runs the suite on Python 3.10–3.14 with the coverage gate |
+| Coverage | `pytest --cov=zolvane --cov-fail-under=90` (CI) | ✅ gate passes in CI (92.52% total measured in the 2026-12-26 CI run) |
+| Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
 | Format | `ruff format --check src tests examples` | ✅ all files formatted |
-| Type check | `mypy src` (strict) | ✅ no issues in 7 source files |
-| Build | `python -m build` | ✅ wheel + sdist built for 0.1.0b2 (`zolvane-0.1.0b2-py3-none-any.whl`, `zolvane-0.1.0b2.tar.gz`); `twine check` PASSED on both |
+| Type check | `mypy src` (strict) | ✅ no issues in 9 source files |
+| Build | `python -m build` | ✅ wheel + sdist built for 0.1.0b10 (wheel 184,422 B, sdist 493,229 B); `twine check` PASSED on both; install-from-PyPI verified |
 | Frontend types | `npx tsc --noEmit` (strict) | ✅ OK |
-| Frontend tests | `npx vitest run` | ✅ **49 passed** (App 1 + renderer 4 + patch 9 + Phase 3 10 + Phase 4 9 + Phase 6 11 + Phase 9 5) |
-| Frontend build | `npx vite build` | ✅ built (`dist/index.html` 0.86 kB + JS 244.50 kB / CSS 13.19 kB) |
+| Frontend tests | `npx vitest run` | ✅ **129 passed** (14 files; verified 2026-12-28) |
+| Frontend build | `npx vite build` | ✅ built; JS+CSS gzip ≈ 84.1 KiB (budget ≤ 120 KiB) |
 | Frontend lint | `npx eslint .` | ✅ exit 0 |
-| Wheel build | `python -m build` | ✅ wheel 141,479 B + sdist 304,401 B at version 0.1.0b2 (Batch A; the sdist byte count drifts a few bytes between builds in the gzip layer); wheel contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; no staging dir left in the checkout. METADATA verified: `Development Status :: 4 - Beta`, Python 3.10–3.14 classifiers, long description carries the TestPyPI install command with no stale pre-alpha/unverified text; runtime `Requires-Dist` unchanged (starlette, uvicorn, python-multipart); `httpx2`/`pytest-cov` appear only under `extra == 'dev'` |
+| Wheel contents | inspect wheel | ✅ contains `zolvane/static/index.html` + `theme-init.js` + JS/CSS assets; METADATA `Development Status :: 4 - Beta`, Python 3.10–3.14 classifiers; runtime `Requires-Dist`: starlette, uvicorn, python-multipart (`httpx2`/`pytest-cov` dev-extra only) |
 | No-Node install (headline) | fresh venv, `pip install <wheel>`, `zolvane run` with Node removed from PATH | ✅ counter + greeting serve the real frontend (bundle `/assets/` present, placeholder absent); WebSocket click → `Count: 1`; `node --version` fails in that environment (verified) |
 | Wheel build w/o Node | `python -m build --wheel` with Node removed from PATH | ✅ fails with clear `RuntimeError: Zolvane wheel build requires Node.js (>= 20) and npm...`; no wheel produced |
 | sdist w/o Node | `python -m build --sdist` with Node removed from PATH | ✅ succeeds; contains `hatch_build.py`, `frontend/package.json`, `frontend/package-lock.json`; no `zolvane/static` leak |
 | Wheel from sdist | unpack sdist, `python -m build --wheel` | ✅ contains `zolvane/static/index.html` + JS/CSS assets |
 | CLI `--reload` | real server, edit app file | ✅ serves, then picks up the edit (heading changes `Version one` → `Version two`) without a restart |
 | CLI port-in-use | second server on the same port | ✅ exits 1 with "already in use" |
-| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0b2` (verified from the installed 0.1.0b2 wheel; `python -m zolvane.cli --version` proven by subprocess test since Batch A) |
+| CLI `--workers 2` / `--version` | `main([...])` | ✅ exit 2 with "not supported" / prints `zolvane 0.1.0b10` |
 | Health check | `GET /health` | ✅ 200 `{"status": "ok"}` |
 | Patch budget | differ test on a 322-node tree, one text change | ✅ patch reply **110 B** vs tree reply **31,364 B** = **0.35%** (budget ≤ 10%) |
 | Live check (a) | `zolvane run examples/streaming.py` + httpx SSE + real WebSocket | ✅ subscribed to `/events`, clicked Generate: all 22 `stream` events arrived in order with the accumulated `text` growing word by word, then a `refresh` event; the final `GET tree` stream_output text equals the full answer |
@@ -1268,20 +1264,12 @@ the same file (12 total): ai_chat's whole-word keyword matching
 (the reviewer's probe sentences) and the empty-send toast (toast
 effect delivered, stream region left empty).
 
-**Browser E2E: still NOT run.** No browser or Playwright is installed in
-the development environment. "Both themes" and "mobile + desktop
-layouts" are therefore verified at the level of token-parity styling
-tests, the computed contrast check, responsive CSS rules and jsdom
-rendering — not by a visual browser pass. The Content-Security-Policy
-is likewise verified at the HTTP/resource level (headers present,
-assets load, WebSocket round-trip succeeds) rather than by a browser
-executing the page under the policy. This remains an open item and
-must not be claimed until it actually runs. Phase 10 prepared the
-route to closing it: a CI `browser` job (Playwright + Chromium
-against the packaged wheel, script `tests/browser/smoke_counter.py`)
-is written and statically checked (compiles; deliberately not
-pytest-collected), but it has **never run** — its first CI run,
-after the maintainer uploads the updated ci.yml, is the proof.
+**Browser verification:** the CI `browser` job (Playwright +
+Chromium against the packaged wheel) runs green, and milestones
+since M0 have been independently verified in Chromium (tabs/focus,
+overflow at 320/390 px, auth cookie transport, rotation adoption,
+component keyboard models, Studio flow, subpath mounting).
+Still unverified: real screen readers, and Firefox/Safari/Edge.
 
 Phase 8 test inventory: unit (`tests/unit/test_phase8_fixes.py`,
 15 tests) — closed-modal button and input dispatch rejected with
@@ -1317,119 +1305,81 @@ Playwright script for the CI `browser` job — named and placed so
 pytest never collects it (verified: collection count is the 292
 above, smoke script absent).
 
-Notes: pytest emits a `StarletteDeprecationWarning` about `httpx` with
-`starlette.testclient` (cosmetic; the suite passes). The
-pytest-asyncio fixture-loop-scope deprecation warning no longer
-fires — the scope is pinned in `pyproject.toml` (Phase 8). The sandbox's
-`*_proxy` environment variables intercept loopback traffic, so live
-checks use `trust_env=False` / `proxy=None` for their clients.
+Notes: the sandbox's `*_proxy` environment variables intercept
+loopback traffic, so live checks use `trust_env=False` /
+`proxy=None` for their clients.
 
 ## Known limitations
 
-- **Builders still re-render the whole page per event** — Phase 4's
-  patching is a transport optimisation (protocol 2, opt-in), not a
-  change to the execution model: handler registries are rebuilt per
-  render, and protocol-1 sessions still receive full trees. The
-  differ falls back to a full tree for structural cases it does not
-  handle (sibling reorders, root theme/type changes, prop key sets
-  changing on container nodes it cannot express, duplicate ids).
-- **In-process sessions only** → single-worker deployment; sessions expire
-  after 30 idle minutes and are **not persisted** across restarts.
-- **Sessions are bearer capabilities** — whoever holds a session id owns
-  that session (its state, inputs and handlers); there is no additional
-  authentication in v1. Session creation is unauthenticated but
-  **capped** (Phase 6: `max_sessions`, default 1000 → 503 beyond the
-  cap; Phase 9: `max_sessions_per_client`, default 100, so one client
-  can no longer fill the global cap — client identity is the direct
-  peer address, which behind a reverse proxy is the proxy's address
-  unless the server runs with `--proxy-headers`); there is still no
-  request *rate* limiting in the framework. Production deployments
-  still need their own auth and rate limiting in front (see
-  docs/THREAT_MODEL.md and docs/ARCHITECTURE.md, "Security posture").
-- **Docker is CI-verified; compose is not run:** the multi-stage
-  `Dockerfile` (Phase 5) is built and smoke-tested by the CI
-  `docker` job (image build + container `/health`); its first run
-  failed on a real staged-frontend wheel-build bug (see the
-  Phase 10 follow-up milestone), the fix landed, and the follow-up
-  run on 2026-12-09 was fully green. No Docker binary exists in
-  the development environment, so Dockerfile changes are proven by
-  CI, not locally. `docker-compose.yml` itself has never been run
-  and remains a reviewed example.
-- The styled UI requires a built frontend: an installed wheel bundles
-  it (Phase 5), but an editable install without a frontend build
-  still serves the explanatory placeholder page at `/` (the API
-  still works) until `npm run build` is run in `frontend/`.
-- Text-like inputs (`text_input`, `number_input`) commit `change` on
-  blur/Enter, `textarea` on blur only; `select`/`checkbox` commit
-  immediately. Slider commits are coalesced by the frontend since
-  Phase 9 (at most one event per 100 ms during a drag, the final
-  value flushed on release) — each delivered event still costs one
-  full re-render server-side.
-- **Positional element identity remains the default**: ids are call-order
-  indices, so conditional elements can shift an interactive element's id
-  (and the value/handlers bound to it). `key=` (Phase 3) is the remedy —
-  see ADR 0005/0006.
-- Elements inside a **closed modal** (or an inactive tab) are built
-  into a sink, so positional ids stay stable across renders — the
-  modal node consumes an id in both states, so toggling never shifts
-  ids or values — and their handlers are registered even though the
-  elements are not rendered. Since Phase 8 that registration is no
-  longer reachable: dispatch rejects any element id that is not
-  present in the session's current rendered tree, so a client cannot
-  invoke a hidden handler even if it guesses the id.
-- **Streaming completion is a tree re-fetch, not a patch:** when a
-  generator finishes, SSE subscribers get a `refresh` event and the
-  frontend re-fetches the whole tree (deliberate simplicity — ADR
-  0007). Stream buffers are per-session server state and are lost
-  with the session; a second click on a generator button appends to
-  the same buffer (there is no clear/reset API yet). Buffers are
-  capped per key since Phase 6 (`max_stream_chars`).
-- **Generator streams cannot be force-cancelled:** the Phase 6
-  buffer cap stops *accumulation* and sets a stop flag the producer
-  thread checks at each chunk boundary, but a Python thread cannot
-  be killed — a generator stuck in one long computation between
-  yields finishes that step, and disconnecting the client does not
-  stop a running generator.
-- **Forms:** one `validate=` callable per field (chain manually for
-  several checks); cross-field validation is app code in `on_submit`
-  (which cannot itself attach field errors in this version — it can
-  only toast/state-message). File inputs inside a form are not part
-  of the submit `values` (uploads travel via the upload endpoint).
-- Built-in charts are intentionally minimal (bar/line, no axes
-  labels, legends or tooltips); richer charting is a later phase.
-- **No radio-group component:** single-choice input today is
-  `select` (the Phase 7 education example uses it as the
-  single-choice control, with a placeholder option counting as
-  unanswered). A radio group would be an additive later-phase
-  component. Relatedly, the Phase 7 chat example works around the
-  missing stream-buffer reset (above) by streaming each exchange
-  into a fresh stream key.
-- The public API is **frozen as v1** (ADR 0005) with the additive
-  Phase 3 extensions recorded in ADR 0006; changes to frozen
+- **Single-worker, in-process state:** sessions, uploads and
+  stream buffers live in process memory and are lost on restart;
+  the CLI refuses `--workers` other than 1. Sessions expire after
+  30 idle minutes by default, with a 24 h absolute lifetime and
+  hourly id rotation (each disable-able; ADR 0014).
+- **Sessions are bearer capabilities** — whoever holds a session
+  id owns that session. Session ids appear in WebSocket/SSE URL
+  paths, so reverse-proxy logs can capture them (framework logs
+  redact them; rotation bounds the exposure). The optional auth
+  hook (`App(auth=...)`, ADR 0013) binds sessions to a principal
+  your app authenticated; there is no built-in login, user store
+  or password handling. Session creation is capped
+  (`max_sessions`, `max_sessions_per_client`) but there is no
+  request rate limiting in the framework.
+- **Embedding:** mounting under a subpath is verified with
+  Starlette `Mount` in Chromium (ADR 0020); FastAPI itself is
+  not a dependency and has not been directly tested.
+  `zolvane.server.create_app` is the embedding entry point and
+  sits outside the frozen v1 API.
+- **Verification gaps:** Chromium is verified (CI browser job +
+  independent review); Firefox, Safari and Edge are unverified,
+  and there has been no real screen-reader testing. The desktop
+  window is verified on Windows only (macOS/Linux unverified,
+  no installer packaging).
+- **Builders re-render the whole page per event** — patching
+  (protocol 2) and sequenced stream deltas (protocol 3) are wire
+  optimisations, not a change to the execution model. There is
+  no client resync-on-bad-patch path and no stream-buffer
+  reset/cancel API; a generator stuck between yields cannot be
+  force-cancelled.
+- **Positional element identity is the default**; `key=` (and
+  `page.key_scope`) is the remedy for conditional elements.
+  Elements in closed modals/inactive tabs are sink-built for id
+  stability and cannot be dispatched while hidden.
+- **Forms:** one `validate=` callable per field; cross-field
+  validation is app code in `on_submit`; file inputs are not
+  part of submit `values`. Upload `accept=` is a hint-level
+  check, not a security boundary.
+- **Studio is a spike:** flat layouts only (no nested
+  containers), click-to-add (no drag-and-drop), no persistence,
+  no handler editing, no undo (ADR 0019).
+- **Docker:** the `Dockerfile` is CI-verified (build + `/health`
+  smoke); `docker-compose.yml` itself has never been run.
+- Built-in charts are intentionally minimal (bar/line).
+- The public API is **frozen as v1** (ADR 0005) with additive
+  extensions recorded in later ADRs; changes to frozen
   signatures/semantics need a new ADR.
-- The name has not had legal/trademark clearance yet.
+- The name is kept by maintainer decision; that is not legal
+  clearance.
 
 ## Next actions
 
-1. **Maintainer admin:** 0.1.0b9 was published to PyPI on
-   2026-12-25 (wheel 183,282 B, sdist 486,490 B) and
-   install-from-PyPI verified. Still open: GitHub Releases for
-   v0.1.0b8/v0.1.0b9, revoke the b6 account-scoped token if not
-   yet done, claim free GitHub-org/npm/Docker names, update
-   landing page version.
-2. Push the Batch A changes to `mohsinali629/zolvane` and upload
-   the prepared `.github/workflows/ci.yml` (copy at
-   `~/workspace/your_files/ci.yml`) — **required before the next
-   CI run**: the packaging job must install `httpx2` or its tests
-   silently skip, and the Python matrix gains 3.14. Tag the
-   release once published.
-3. Keep the coverage gate honest: raise `--cov-fail-under` as
-   coverage improves (next candidate: `server.py`, 84%); never
-   lower it silently.
-4. Complete the name's legal clearance (registrar, trademark
-   registers, attorney) before any public announcement of the
-   beta; enable GitHub private vulnerability reporting in the
-   repo Settings (`SECURITY.md` depends on it).
+1. **Maintainer admin:** create GitHub Releases for
+   v0.1.0b7–v0.1.0b10 (notes prepared); enable npm two-factor
+   authentication on the `@zolvane` org; enable GitHub private
+   vulnerability reporting in the repo Settings (`SECURITY.md`
+   depends on it).
+2. **Studio phase 2:** nested containers/layout and undo first,
+   then drag-and-drop, persistence and handler editing; decide
+   whether Studio graduates to a `zolvane studio` command.
+3. **Leftovers:** stream cancel/reset and client bad-patch
+   resync; deployment profiles, reverse-proxy example and
+   migration guide; external developer trials; first-paint
+   branding; real screen-reader testing and
+   Firefox/Safari/Edge verification; macOS/Linux desktop window
+   verification; decide on promoting an official embedding API
+   (e.g. `App.asgi()`).
+4. Keep the coverage gate honest: raise `--cov-fail-under` as
+   coverage improves; never lower it silently.
 
 Note: `/tmp` in this development environment is a small (512 MB)
 tmpfs. Packaging tests create venvs and isolated build environments,

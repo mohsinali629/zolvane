@@ -62,7 +62,7 @@ Zolvane is in beta on PyPI. Install it with:
 pip install zolvane
 ```
 
-(Pre-releases appear on TestPyPI first; see the guide.)
+(Earlier pre-releases b3–b5 are on TestPyPI; current releases are on PyPI.)
 
 From a source checkout instead — for framework development, or to
 build the wheel yourself:

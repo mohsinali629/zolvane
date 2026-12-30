@@ -3,6 +3,16 @@
 Phases from the Mode A project plan. A phase is complete only when its
 acceptance criteria are met and verified — never before.
 
+**Current state (2026-12-28):** 0.1.0b10 is published on PyPI
+(`pip install zolvane`; b3–b5 were on TestPyPI, b6–b10 on PyPI), CI is
+fully green, and the master-plan milestones M0–M4, M1c, the desktop
+spike and the M6 Studio spike are closed with independent review. The
+phase notes below are dated history; where a note says a release or a
+component is pending, this header and PROJECT_STATUS.md supersede it.
+Next candidates: Studio phase 2 (nested containers, undo), stream
+cancel/reset and client resync, deployment profiles, and external
+developer trials.
+
 ## Phase 0 — Research, planning, naming ✅
 
 Competitor analysis (Streamlit, NiceGUI, Gradio, Shiny for Python, Reflex,
@@ -180,7 +190,8 @@ example is smoke-tested. The install → app → deploy path is covered
 by GUIDE.md + DEPLOYMENT.md using only the docs. No framework code
 changed; the frozen v1 API is untouched. Two gaps the examples had
 to work around are recorded in PROJECT_STATUS (no stream-buffer
-reset API; no radio-group component).
+reset API; no radio-group component — the radio group has since
+shipped, in 0.1.0b8).
 
 ## Phase 8 — Beta release
 
@@ -197,4 +208,5 @@ Phase 11 the release track. The beta (`0.1.0b1`) was published to
 TestPyPI on 2026-12-09 with the maintainer's explicit authorisation
 and install-verified from TestPyPI; the PyPI release is still
 pending a second, separate go-ahead. Current state lives in
-PROJECT_STATUS.md.
+PROJECT_STATUS.md. **Superseded (2026-12-28):** that go-ahead came —
+b6–b10 are published on real PyPI, with 0.1.0b10 current.

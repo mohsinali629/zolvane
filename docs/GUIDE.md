@@ -30,8 +30,9 @@ It is in beta on PyPI — install it with:
 pip install zolvane
 ```
 
-Pre-releases also appear on
-[TestPyPI](https://test.pypi.org/project/zolvane/) first:
+Earlier pre-releases (b3–b5) are on
+[TestPyPI](https://test.pypi.org/project/zolvane/); current
+releases are on PyPI. The TestPyPI install form is:
 `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ zolvane`
 (the `--extra-index-url` is needed because Zolvane's dependencies
 live on PyPI, not TestPyPI).
