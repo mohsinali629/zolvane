@@ -862,9 +862,13 @@ def design_from_json(text: str) -> list[dict[str, Any]]:
     counter = {"uid": 0, "total": 0}
 
     def load_level(entries: list[Any], depth: int, into: list[dict[str, Any]]) -> None:
-        if depth > MAX_DEPTH:
-            raise ValueError(f"design nests deeper than {MAX_DEPTH} levels")
         for entry in entries:
+            # Depth is checked per entry, not per level: an empty
+            # container at MAX_DEPTH has no children to load, so its
+            # (empty) child list must not trip the cap — otherwise a
+            # design built at exactly MAX_DEPTH could not round-trip.
+            if depth > MAX_DEPTH:
+                raise ValueError(f"design nests deeper than {MAX_DEPTH} levels")
             counter["total"] += 1
             if counter["total"] > MAX_COMPONENTS:
                 raise ValueError(f"design has more than {MAX_COMPONENTS} components")
@@ -890,7 +894,7 @@ def design_from_json(text: str) -> list[dict[str, Any]]:
             into.append(comp)
             if comp["props"].get("key"):
                 comp["props"]["key"] = sanitize_key(str(comp["props"]["key"]), design, comp["uid"])
-            if kind in CONTAINER_TYPES:
+            if kind in CONTAINER_TYPES and children:
                 load_level(children, depth + 1, comp["children"])
 
     load_level(components, 1, design)

@@ -651,6 +651,33 @@ def test_depth_cap_on_add_indent_and_load() -> None:
         studio.design_from_json(json_module.dumps({"version": 2, "components": [payload]}))
 
 
+def test_max_depth_chain_json_round_trips_and_beyond_cap_rejected() -> None:
+    # Regression: a card chain at exactly MAX_DEPTH (empty innermost
+    # container) is reachable via add_component, so it must also
+    # survive a JSON save/load cycle unchanged.
+    design: list[dict[str, Any]] = []
+    studio.add_component(design, "card", 1)
+    parent = 1
+    for uid in range(2, studio.MAX_DEPTH + 1):
+        studio.add_component(design, "card", uid, parent_uid=parent)
+        parent = uid
+    reloaded = studio.design_from_json(studio.design_to_json(design))
+    assert reloaded == design
+    assert studio.generate_code(reloaded) == studio.generate_code(design)
+    # A leaf inside the depth-MAX_DEPTH container would sit at
+    # MAX_DEPTH + 1: rejected on the add path...
+    with pytest.raises(ValueError, match="capped"):
+        studio.add_component(design, "text", 99, parent_uid=parent)
+    # ...and on the load path (MAX_DEPTH cards wrapping one leaf).
+    import json as json_module
+
+    payload: dict[str, Any] = {"type": "text", "props": {}}
+    for _ in range(studio.MAX_DEPTH):
+        payload = {"type": "card", "props": {}, "children": [payload]}
+    with pytest.raises(ValueError, match="deeper"):
+        studio.design_from_json(json_module.dumps({"version": 2, "components": [payload]}))
+
+
 def test_nested_round_trip_preview_matches_export() -> None:
     design = nested_design()
     assert _normalised(_preview_children(design)) == _normalised(_exported_children(design))
