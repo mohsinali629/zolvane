@@ -1,11 +1,12 @@
 # Project Status — Zolvane
 
-_Last updated: 2026-12-28 (0.1.0b10 on PyPI — subpath mounting ADR 0020; CI fully green, 10 jobs; desktop real window verified on Windows, macOS/Linux unverified)_
+_Last updated: 2026-12-31 (0.1.0b11 prepared — Studio phase 2 nested containers + undo/redo, ADR 0021, independently reviewed PASS; 0.1.0b10 current on PyPI until the b11 upload; desktop real window verified on Windows, macOS/Linux unverified)_
 
 ## Current state
 
-**0.1.0b10 is the current release on PyPI** (published 2026-12-26;
-`pip install zolvane`). Release history: b3–b5 on TestPyPI,
+**0.1.0b11 is prepared for release** (Studio phase 2, ADR 0021);
+0.1.0b10 (published 2026-12-26) is the current release on PyPI
+until the b11 upload. Release history: b3–b5 on TestPyPI,
 b6–b10 on real PyPI (b2 was prepared but superseded unpublished).
 b10 fixed subpath mounting (ADR 0020): the app can be mounted
 under a prefix in a Starlette host — assets, API, WebSocket, SSE
@@ -31,7 +32,7 @@ live at b10 and audited; the `zolvane` name is claimed on GitHub
 (org), npm (`@zolvane`) and Docker Hub. The name is kept by
 maintainer decision; that is not legal clearance.
 
-Current verified counts: **pytest 484 passed, 7 skipped** (Studio phase 2, ADR 0021, Unreleased) (the 7
+Current verified counts: **pytest 485 passed, 7 skipped** (Studio phase 2, ADR 0021, shipping in 0.1.0b11) (the 7
 are the gated packaging tests, run separately and passing);
 **vitest 129 passed**. Honest gaps remain: single-worker,
 in-process sessions; session ids in WebSocket/SSE URLs (and
@@ -1365,15 +1366,16 @@ loopback traffic, so live checks use `trust_env=False` /
 
 ## Next actions
 
-1. **Maintainer admin:** create GitHub Releases for
-   v0.1.0b7–v0.1.0b10 (notes prepared); enable npm two-factor
+1. **Maintainer admin:** publish 0.1.0b11 to PyPI and create its
+   GitHub Release (v0.1.0b7–v0.1.0b10 done 2026-12-30/31);
+   enable npm two-factor
    authentication on the `@zolvane` org; enable GitHub private
    vulnerability reporting in the repo Settings (`SECURITY.md`
    depends on it).
 2. **Studio next:** drag-and-drop, persistence and handler
    editing; decide whether Studio graduates to a
    `zolvane studio` command. (Phase 2 nested containers +
-   undo/redo done, ADR 0021, Unreleased.)
+   undo/redo done, ADR 0021, shipping in 0.1.0b11.)
 3. **Leftovers:** stream cancel/reset and client bad-patch
    resync; deployment profiles, reverse-proxy example and
    migration guide; external developer trials; first-paint

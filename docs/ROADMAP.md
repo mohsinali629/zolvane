@@ -3,14 +3,15 @@
 Phases from the Mode A project plan. A phase is complete only when its
 acceptance criteria are met and verified — never before.
 
-**Current state (2026-12-28):** 0.1.0b10 is published on PyPI
+**Current state (2026-12-31):** 0.1.0b11 is prepared for release
+(Studio phase 2); 0.1.0b10 is published on PyPI
 (`pip install zolvane`; b3–b5 were on TestPyPI, b6–b10 on PyPI), CI is
 fully green, and the master-plan milestones M0–M4, M1c, the desktop
 spike and the M6 Studio spike are closed with independent review. The
 phase notes below are dated history; where a note says a release or a
 component is pending, this header and PROJECT_STATUS.md supersede it.
-Studio phase 2 (nested containers, undo/redo; ADR 0021) is
-implemented in the Unreleased section. Next candidates: stream
+Studio phase 2 (nested containers, undo/redo; ADR 0021) ships
+in 0.1.0b11. Next candidates: stream
 cancel/reset and client resync, deployment profiles, and external
 developer trials.
 
