@@ -9,7 +9,8 @@ fully green, and the master-plan milestones M0–M4, M1c, the desktop
 spike and the M6 Studio spike are closed with independent review. The
 phase notes below are dated history; where a note says a release or a
 component is pending, this header and PROJECT_STATUS.md supersede it.
-Next candidates: Studio phase 2 (nested containers, undo), stream
+Studio phase 2 (nested containers, undo/redo; ADR 0021) is
+implemented in the Unreleased section. Next candidates: stream
 cancel/reset and client resync, deployment profiles, and external
 developer trials.
 

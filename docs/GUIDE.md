@@ -725,7 +725,7 @@ session restore) does not persist across launches. See
 honest limits — desktop mode is a local shell, not a sandbox, and
 packaging into an installer is out of scope.
 
-### Studio (visual builder spike)
+### Studio (visual builder)
 
 Zolvane Studio is a visual builder that is itself a Zolvane app —
 dogfooding as a design constraint. It ships as an example, not a
@@ -737,18 +737,27 @@ zolvane desktop examples/studio.py    # same app, native window
 ```
 
 Click a component in the palette (heading, text, button, text input,
-select, checkbox, switch, radio group, metric, alert, divider) to add
-it to the canvas; select it to move, copy or delete it and to edit its
-properties (label/text, key, variant, options, placeholder). The live
-preview renders the design as real components, and the export pane
-generates a complete, runnable Python app — input values assigned to
-variables named after their keys, button handlers as TODO stubs to
-replace with real logic. Designs save and load as copy-paste JSON.
-The export is deterministic (same design, byte-identical code),
-ruff-clean, and round-trips: the exported app builds the same tree
-the preview shows, node-for-node.
+select, checkbox, switch, radio group, metric, alert, divider, and
+the containers card, row, column, grid) to add it to the canvas. A
+palette click adds into the selected container, or beside a selected
+component inside its container, or at the top level — the palette
+states the current target, and a switch forces top-level adds.
+Select a component to move it within its parent, indent it into the
+container above, outdent it back out, duplicate or delete its whole
+subtree, and edit its properties (label/text, key, variant, options,
+placeholder, card title, grid columns). **Undo** and **Redo** step
+through canvas changes (50 steps; buttons only — the public API has
+no keyboard-shortcut hook). The live preview renders the design as
+real components, nesting included, and the export pane generates a
+complete, runnable Python app — nested `with page.card():` blocks,
+input values assigned to variables named after their keys, button
+handlers as TODO stubs to replace with real logic. Designs save and
+load as copy-paste JSON (version 2; flat version-1 designs from the
+spike still load). The export is deterministic (same design,
+byte-identical code), ruff-clean, and round-trips: the exported app
+builds the same tree the preview shows, node-for-node.
 
-Component coverage in the spike:
+Component coverage:
 
 | Component | Palette | Editable properties | Export |
 | --------- | ------- | ------------------- | ------ |
@@ -763,19 +772,22 @@ Component coverage in the spike:
 | Metric | ✓ | label, value, delta | ✓ |
 | Alert | ✓ | message, variant | ✓ |
 | Divider | ✓ | — | ✓ |
-| Layout (row/grid/card), table, chart, form, modal, tabs, menu, upload, streaming | — | — | — (not in spike) |
+| Card | ✓ | title | ✓ (`with page.card():`) |
+| Row / Column | ✓ | — | ✓ (`with page.row():`) |
+| Grid | ✓ | columns (1–6) | ✓ (`with page.grid(columns=N):`) |
+| Table, chart, form, modal, tabs, menu, upload, streaming | — | — | — (not in Studio) |
 
 Out-of-scope components fail visibly, never silently: loading design
 JSON that names an unknown component type is rejected with an error
 toast naming the type, and the palette simply does not offer what
-the spike cannot export faithfully.
+Studio cannot export faithfully.
 
-This is a **spike** (ADR 0019), with honest limits: click-to-add (no
-drag-and-drop), a flat component list (no nested containers or layout
-editing), eleven core component types, no file persistence, and no
-handler editing beyond the placeholder. Its purpose is to prove the
-builder needs no privileged APIs — everything Studio does, your app
-can do — and to find out what a full Studio would need.
+Studio began as a spike (ADR 0019); phase 2 (ADR 0021) added nested
+containers and undo/redo. Honest limits remain: click-to-add (no
+drag-and-drop), fifteen component types, nesting capped at 8 levels,
+no file persistence, and no handler editing beyond the placeholder.
+Its purpose is to prove the builder needs no privileged APIs —
+everything Studio does, your app can do.
 
 ### Limits, honestly
 

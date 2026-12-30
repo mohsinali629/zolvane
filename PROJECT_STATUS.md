@@ -31,7 +31,7 @@ live at b10 and audited; the `zolvane` name is claimed on GitHub
 (org), npm (`@zolvane`) and Docker Hub. The name is kept by
 maintainer decision; that is not legal clearance.
 
-Current verified counts: **pytest 473 passed, 7 skipped** (the 7
+Current verified counts: **pytest 484 passed, 7 skipped** (Studio phase 2, ADR 0021, Unreleased) (the 7
 are the gated packaging tests, run separately and passing);
 **vitest 129 passed**. Honest gaps remain: single-worker,
 in-process sessions; session ids in WebSocket/SSE URLs (and
@@ -1130,7 +1130,7 @@ Current counts verified locally on 2026-12-28 (Python 3.12.3, Node v24.22.1); CI
 
 | Check | Command | Result |
 | ----- | ------- | ------ |
-| Python tests | `pytest` | ✅ **473 passed, 7 skipped** (verified 2026-12-28; the 7 skipped are the gated packaging tests, run separately). CI runs the suite on Python 3.10–3.14 with the coverage gate |
+| Python tests | `pytest` | ✅ **484 passed, 7 skipped** (verified 2026-12-31; the 7 skipped are the gated packaging tests, run separately). CI runs the suite on Python 3.10–3.14 with the coverage gate |
 | Coverage | `pytest --cov=zolvane --cov-fail-under=90` (CI) | ✅ gate passes in CI (92.52% total measured in the 2026-12-26 CI run) |
 | Packaging tests | `ZOLVANE_PACKAGING_TESTS=1 pytest tests/packaging` | ✅ **7 passed** (wheel contains frontend; wheel build without Node fails loudly; incomplete pre-staged frontend fails loudly; valid pre-staged frontend in a non-VCS, `.gitignore`-less tree builds without Node; sdist builds without Node and carries frontend source; wheel built from sdist contains frontend; headline no-Node wheel install serves counter + greeting) |
 | Lint | `ruff check src tests examples` | ✅ all checks passed |
@@ -1349,9 +1349,11 @@ loopback traffic, so live checks use `trust_env=False` /
   validation is app code in `on_submit`; file inputs are not
   part of submit `values`. Upload `accept=` is a hint-level
   check, not a security boundary.
-- **Studio is a spike:** flat layouts only (no nested
-  containers), click-to-add (no drag-and-drop), no persistence,
-  no handler editing, no undo (ADR 0019).
+- **Studio limits:** nested containers and undo/redo landed in
+  phase 2 (ADR 0021, Unreleased); still click-to-add (no
+  drag-and-drop), no file persistence, no handler editing, and
+  undo/redo are buttons only (no keyboard-shortcut hook in the
+  public API).
 - **Docker:** the `Dockerfile` is CI-verified (build + `/health`
   smoke); `docker-compose.yml` itself has never been run.
 - Built-in charts are intentionally minimal (bar/line).
@@ -1368,9 +1370,10 @@ loopback traffic, so live checks use `trust_env=False` /
    authentication on the `@zolvane` org; enable GitHub private
    vulnerability reporting in the repo Settings (`SECURITY.md`
    depends on it).
-2. **Studio phase 2:** nested containers/layout and undo first,
-   then drag-and-drop, persistence and handler editing; decide
-   whether Studio graduates to a `zolvane studio` command.
+2. **Studio next:** drag-and-drop, persistence and handler
+   editing; decide whether Studio graduates to a
+   `zolvane studio` command. (Phase 2 nested containers +
+   undo/redo done, ADR 0021, Unreleased.)
 3. **Leftovers:** stream cancel/reset and client bad-patch
    resync; deployment profiles, reverse-proxy example and
    migration guide; external developer trials; first-paint

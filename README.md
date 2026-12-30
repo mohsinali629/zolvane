@@ -114,7 +114,7 @@ streaming chat app step by step.
 Thirteen runnable apps live in [examples/](examples/README.md): a counter
 and greeting, a component gallery, an **analytics dashboard**, a
 **streaming AI-chat demo**, an **admin panel**, a **quiz app**, a
-**project inbox** record editor, a **visual builder spike** (Studio),
+**project inbox** record editor, a **visual builder** (Studio),
 plus form, streaming, upload and desktop demos.
 
 ## Deploying

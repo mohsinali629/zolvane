@@ -9,6 +9,7 @@ string-templated codegen.
 """
 
 import importlib.util
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -45,7 +46,13 @@ REQUIRED_TYPES = [
     "metric",
     "alert",
     "divider",
+    "card",
+    "row",
+    "column",
+    "grid",
 ]
+
+CONTAINER_TYPES = ["card", "row", "column", "grid"]
 
 
 def build_tree(app: ui.App) -> dict[str, Any]:
@@ -359,7 +366,15 @@ def test_generated_code_passes_ruff_check_and_format(tmp_path: Path) -> None:
     import sys
 
     generated = tmp_path / "generated_app.py"
-    generated.write_text(studio.generate_code(representative_design()), encoding="utf-8")
+    design = nested_design()
+    studio.update_prop(
+        design,
+        7,
+        "label",
+        "A very long label that pushes the nested generated call "
+        "past one hundred characters so wrapping must engage",
+    )
+    generated.write_text(studio.generate_code(design), encoding="utf-8")
     check = subprocess.run(
         [
             sys.executable,
@@ -528,7 +543,16 @@ def test_builder_controls_are_labelled_and_unambiguous() -> None:
     buttons = nodes_of_type(tree, "button")
     assert all(node["props"].get("label") for node in buttons)
     labels = [node["props"]["label"] for node in buttons]
-    for action in ("Move up", "Move down", "Duplicate", "Delete"):
+    for action in (
+        "Move up",
+        "Move down",
+        "Indent",
+        "Outdent",
+        "Duplicate",
+        "Delete",
+        "Undo",
+        "Redo",
+    ):
         assert labels.count(action) == 1, f"{action} must appear once, not per canvas row"
     for kind in ("text_input", "textarea", "select", "switch"):
         assert all(node["props"].get("label") for node in nodes_of_type(tree, kind))
@@ -538,4 +562,324 @@ def test_design_json_rejects_unknown_version() -> None:
     import pytest
 
     with pytest.raises(ValueError, match="unsupported design version"):
-        studio.design_from_json('{"version": 2, "components": []}')
+        studio.design_from_json('{"version": 3, "components": []}')
+
+
+# -- phase 2: nested containers ---------------------------------------------------
+
+
+def nested_design() -> list[dict[str, Any]]:
+    """Card > (heading, row > two buttons), grid > inputs, empty column."""
+    design: list[dict[str, Any]] = []
+    studio.add_component(design, "card", 1)
+    studio.update_prop(design, 1, "title", "Profile")
+    studio.add_component(design, "heading", 2, parent_uid=1)
+    studio.update_prop(design, 2, "text", "Ada")
+    studio.add_component(design, "row", 3, parent_uid=1)
+    studio.add_component(design, "button", 4, parent_uid=3)
+    studio.update_prop(design, 4, "label", "Save")
+    studio.update_prop(design, 4, "key", "save")
+    studio.add_component(design, "button", 5, parent_uid=3)
+    studio.update_prop(design, 5, "label", "Cancel")
+    studio.update_prop(design, 5, "key", "cancel")
+    studio.add_component(design, "grid", 6)
+    studio.update_prop(design, 6, "columns", 3)
+    studio.add_component(design, "text_input", 7, parent_uid=6)
+    studio.add_component(design, "checkbox", 8, parent_uid=6)
+    studio.add_component(design, "column", 9)  # empty container
+    return design
+
+
+def test_add_into_container_and_palette_target_rules() -> None:
+    design = nested_design()
+    assert studio.count_components(design) == 9
+    assert [comp["uid"] for comp in design[0]["children"]] == [2, 3]
+    # Selected container receives children; selected leaf adds a sibling
+    # inside its parent; top-level leaf / no selection adds at top.
+    assert studio.add_target_uid(design, 1) == 1
+    assert studio.add_target_uid(design, 4) == 3
+    assert studio.add_target_uid(design, 9) == 9
+    assert studio.add_target_uid(design, None) is None
+    with pytest.raises(ValueError, match="cannot hold children"):
+        studio.add_component(design, "text", 50, parent_uid=2)
+
+
+def test_nested_move_indent_outdent_duplicate_delete() -> None:
+    design = nested_design()
+    # Move within parent only.
+    assert studio.move_component(design, 5, -1) is True
+    assert [c["uid"] for c in design[0]["children"][1]["children"]] == [5, 4]
+    assert studio.move_component(design, 5, -1) is False  # end of its parent list
+    # Outdent lands directly after the container.
+    assert studio.outdent_component(design, 4) is True
+    assert [c["uid"] for c in design[0]["children"]] == [2, 3, 4]
+    assert studio.outdent_component(design, 1) is False  # already top level
+    # Indent moves into the container directly above.
+    assert studio.can_indent(design, 4) is True  # row (uid 3) is above it
+    assert studio.indent_component(design, 4) is True
+    assert [c["uid"] for c in design[0]["children"][1]["children"]] == [5, 4]
+    assert studio.indent_component(design, 2) is False  # nothing above heading
+    # Duplicate copies the subtree with fresh uids and uniquified keys.
+    copy_uid = studio.duplicate_component(design, 1, 100)
+    assert copy_uid == 100
+    clone = design[1]
+    assert [c["uid"] for c in studio.iter_components([clone])] == [100, 101, 102, 103, 104]
+    keys = [c["props"]["key"] for c in studio.iter_components(design) if c["props"].get("key")]
+    assert len(keys) == len(set(keys))
+    assert "save-copy" in keys and "cancel-copy" in keys
+    # Delete removes the subtree; selection lands on the next sibling.
+    assert studio.delete_component(design, 100) == 6
+    assert studio.count_components(design) == 9
+
+
+def test_depth_cap_on_add_indent_and_load() -> None:
+    design: list[dict[str, Any]] = []
+    studio.add_component(design, "card", 1)
+    parent = 1
+    for uid in range(2, studio.MAX_DEPTH + 1):
+        studio.add_component(design, "card", uid, parent_uid=parent)
+        parent = uid
+    with pytest.raises(ValueError, match="capped"):
+        studio.add_component(design, "text", 99, parent_uid=parent)
+    # Hostile JSON nesting past the cap is rejected, not recursed into.
+    payload: dict[str, Any] = {"type": "text", "props": {}}
+    for _ in range(studio.MAX_DEPTH + 2):
+        payload = {"type": "card", "props": {}, "children": [payload]}
+    import json as json_module
+
+    with pytest.raises(ValueError, match="deeper"):
+        studio.design_from_json(json_module.dumps({"version": 2, "components": [payload]}))
+
+
+def test_nested_round_trip_preview_matches_export() -> None:
+    design = nested_design()
+    assert _normalised(_preview_children(design)) == _normalised(_exported_children(design))
+    code = studio.generate_code(design)
+    assert 'with page.card("Profile"):' in code
+    assert "        with page.row():" in code
+    assert "    with page.grid(columns=3):" in code
+    assert "    with page.column():\n        pass" in code  # empty container
+    # Deterministic, and a JSON cycle does not change a byte.
+    reloaded = studio.design_from_json(studio.design_to_json(design))
+    assert studio.generate_code(reloaded) == code
+
+
+def test_hostile_strings_inside_containers_stay_inert() -> None:
+    design: list[dict[str, Any]] = []
+    studio.add_component(design, "card", 1)
+    studio.update_prop(design, 1, "title", '"; import os; os.system("x") #')
+    studio.add_component(design, "button", 2, parent_uid=1)
+    studio.update_prop(design, 2, "label", '"""triple""" {braces} \\ مرحبا')
+    studio.add_component(design, "text_input", 3, parent_uid=1)
+    studio.update_prop(design, 3, "label", "class")
+    code = studio.generate_code(design)
+    namespace: dict[str, Any] = {"__name__": "studio_hostile_nested"}
+    exec(compile(code, "generated.py", "exec"), namespace)
+    tree = build_tree(namespace["app"])
+    assert nodes_of_type(tree, "card")[0]["props"]["title"] == '"; import os; os.system("x") #'
+    assert _normalised(_preview_children(design)) == _normalised(tree["children"])
+
+
+def test_old_flat_version1_json_still_loads() -> None:
+    loaded = studio.design_from_json(
+        '{"version": 1, "components": ['
+        '{"type": "heading", "props": {"text": "Hi", "level": 2}},'
+        '{"type": "button", "props": {"label": "Go", "key": "go"}}]}'
+    )
+    assert [comp["type"] for comp in loaded] == ["heading", "button"]
+    assert loaded[0]["props"] == {"text": "Hi", "level": 2}
+    # And re-saving writes version 2.
+    assert '"version": 2' in studio.design_to_json(loaded)
+
+
+def test_nested_json_validation() -> None:
+    # Unknown type / wrong-typed prop / children on a leaf / bad columns.
+    with pytest.raises(ValueError, match="unknown type"):
+        studio.design_from_json(
+            '{"version": 2, "components": [{"type": "card", "props": {},'
+            ' "children": [{"type": "carousel", "props": {}}]}]}'
+        )
+    with pytest.raises(ValueError, match="must be a string"):
+        studio.design_from_json(
+            '{"version": 2, "components": [{"type": "card", "props": {"title": 3}}]}'
+        )
+    with pytest.raises(ValueError, match="only containers"):
+        studio.design_from_json(
+            '{"version": 2, "components": [{"type": "text", "props": {},'
+            ' "children": [{"type": "text", "props": {}}]}]}'
+        )
+    with pytest.raises(ValueError, match="columns"):
+        studio.design_from_json(
+            '{"version": 2, "components": [{"type": "grid", "props": {"columns": "3"}}]}'
+        )
+    with pytest.raises(ValueError, match="children must be a list"):
+        studio.design_from_json(
+            '{"version": 2, "components": [{"type": "card", "props": {}, "children": {}}]}'
+        )
+    # Total-node cap counts nested nodes, not just top-level ones.
+    import json as json_module
+
+    big = {
+        "version": 2,
+        "components": [
+            {
+                "type": "card",
+                "props": {},
+                "children": [{"type": "text", "props": {}}] * studio.MAX_COMPONENTS,
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="more than"):
+        studio.design_from_json(json_module.dumps(big))
+    # Grid columns clamp into 1..6 like heading level clamps into 1..3.
+    loaded = studio.design_from_json(
+        '{"version": 2, "components": [{"type": "grid", "props": {"columns": 99}}]}'
+    )
+    assert loaded[0]["props"]["columns"] == 6
+
+
+# -- phase 2: undo / redo ----------------------------------------------------------
+
+
+def test_undo_redo_history_semantics() -> None:
+    history = studio.new_history()
+    design = studio.default_design()
+    assert studio.undo_history(history, design, 1) is None
+    assert studio.redo_history(history, design, 1) is None
+
+    studio.record_history(history, design, 1)
+    studio.add_component(design, "card", 5)
+    studio.record_history(history, design, 5)
+    studio.delete_component(design, 1)
+
+    restored = studio.undo_history(history, design, 2)
+    assert restored is not None
+    design, selected = restored
+    assert [c["uid"] for c in studio.iter_components(design)] == [1, 2, 3, 4, 5]
+    assert selected == 5  # selection restored from the snapshot
+
+    restored = studio.undo_history(history, design, selected)
+    assert restored is not None
+    design, selected = restored
+    assert [c["uid"] for c in design] == [1, 2, 3, 4]
+    assert selected == 1
+
+    restored = studio.redo_history(history, design, selected)
+    assert restored is not None
+    design, selected = restored
+    assert [c["uid"] for c in studio.iter_components(design)] == [1, 2, 3, 4, 5]
+
+    # A new mutation clears redo.
+    studio.record_history(history, design, selected)
+    assert history["redo"] == []
+    assert studio.redo_history(history, design, selected) is None
+
+
+def test_history_cap_drops_oldest_and_selection_never_dangles() -> None:
+    history = studio.new_history()
+    design: list[dict[str, Any]] = []
+    for step in range(studio.HISTORY_LIMIT + 10):
+        studio.record_history(history, design, 999)  # selection not in design
+        studio.add_component(design, "divider", step + 1)
+    assert len(history["undo"]) == studio.HISTORY_LIMIT
+    restored = studio.undo_history(history, design, None)
+    assert restored is not None
+    _design, selected = restored
+    assert selected is None  # snapshot selection was gone: cleared, not dangling
+
+
+def test_studio_flow_nest_and_undo_over_dispatch() -> None:
+    """End to end: palette adds a card, next add lands inside it
+    (selected-container target), Undo removes it, Redo restores it."""
+    from starlette.testclient import TestClient
+
+    from zolvane.server import create_app
+
+    client = TestClient(create_app(studio.app))
+    payload = client.post("/api/sessions", json={"path": "/"}).json()
+    with client.websocket_connect(f"/ws/{payload['session_id']}") as ws:
+
+        def click(element_id: str) -> dict[str, Any]:
+            ws.send_json({"type": "event", "element_id": element_id, "event": "click"})
+            return ws.receive_json()["tree"]
+
+        tree = click("key-palette-card")
+        labels = [n["props"].get("label", "") for n in nodes_of_type(tree, "button")]
+        assert "Card — Card" in labels
+        # Card is selected, so the heading lands inside it (canvas indents).
+        tree = click("key-palette-heading")
+        labels = [n["props"].get("label", "") for n in nodes_of_type(tree, "button")]
+        assert "↳ Heading — Heading" in labels
+        # Undo removes the heading; the card remains. Redo brings it back.
+        tree = click("key-canvas-undo")
+        labels = [n["props"].get("label", "") for n in nodes_of_type(tree, "button")]
+        assert "↳ Heading — Heading" not in labels
+        assert "Card — Card" in labels
+        tree = click("key-canvas-redo")
+        labels = [n["props"].get("label", "") for n in nodes_of_type(tree, "button")]
+        assert "↳ Heading — Heading" in labels
+
+
+def test_canvas_operations_with_nesting_and_undo_never_break_export() -> None:
+    import random
+
+    rng = random.Random(20261231)
+    design = nested_design()
+    history = studio.new_history()
+    selected: int | None = 1
+    next_uid = 100
+    for _step in range(120):
+        action = rng.choice(
+            ["add", "move", "indent", "outdent", "duplicate", "delete", "edit", "undo", "redo"]
+        )
+        before = [c["uid"] for c in studio.iter_components(design)]
+        if action == "undo":
+            restored = studio.undo_history(history, design, selected)
+            if restored is not None:
+                design, selected = restored
+        elif action == "redo":
+            restored = studio.redo_history(history, design, selected)
+            if restored is not None:
+                design, selected = restored
+        else:
+            studio.record_history(history, design, selected)
+            if action == "add" or not design:
+                parent = studio.add_target_uid(design, selected)
+                with suppress(ValueError):  # depth cap: add refused, design unchanged
+                    selected = studio.add_component(
+                        design, rng.choice(REQUIRED_TYPES), next_uid, parent_uid=parent
+                    )
+                next_uid += 1
+            elif action == "move":
+                studio.move_component(design, rng.choice(before), rng.choice([-1, 1]))
+            elif action == "indent":
+                studio.indent_component(design, rng.choice(before))
+            elif action == "outdent":
+                studio.outdent_component(design, rng.choice(before))
+            elif action == "duplicate":
+                target = rng.choice(before)
+                comp = studio.find_component(design, target)
+                assert comp is not None
+                selected = studio.duplicate_component(design, target, next_uid)
+                next_uid += studio.count_components([comp])
+            elif action == "delete":
+                selected = studio.delete_component(design, rng.choice(before))
+            else:
+                comp = rng.choice(list(studio.iter_components(design)))
+                if "label" in comp["props"]:
+                    studio.update_prop(design, comp["uid"], "label", rng.choice(["Save!", ""]))
+                if "key" in comp["props"]:
+                    cleaned = studio.sanitize_key(
+                        rng.choice(["Save", "save", "a b", "", "class"]), design, comp["uid"]
+                    )
+                    studio.update_prop(design, comp["uid"], "key", cleaned)
+        keys = [c["props"]["key"] for c in studio.iter_components(design) if c["props"].get("key")]
+        assert len(keys) == len(set(keys)), f"duplicate keys after {action}: {keys}"
+        assert studio.count_components(design) <= 2000
+        code = studio.generate_code(design)
+        namespace: dict[str, Any] = {"__name__": "studio_fuzz_nested"}
+        exec(compile(code, "generated.py", "exec"), namespace)
+        build_tree(namespace["app"])  # renders at any depth
+        assert _normalised(_preview_children(design)) == _normalised(
+            build_tree(namespace["app"])["children"]
+        )

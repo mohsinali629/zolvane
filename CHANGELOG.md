@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Studio phase 2 — nested containers and undo/redo (ADR 0021):**
+  `examples/studio.py` gains card/row/column/grid containers with a
+  recursive design model (palette adds into the selected container,
+  Indent/Outdent, subtree duplicate/delete, depth capped at 8),
+  snapshot undo/redo (50-step cap, buttons only — no keyboard hook in
+  the public API), nested `with page.card():` code export with the
+  preview↔export node-for-node round-trip intact, and design JSON
+  version 2 (flat version-1 designs still load). Still dogfooded on
+  the public API with no frontend changes. Remaining Studio limits:
+  no drag-and-drop, no file persistence, no handler editing.
+
 ## [0.1.0b10] - 2026-12-26
 
 Subpath mounting fix release (ADR 0020, independently reviewed

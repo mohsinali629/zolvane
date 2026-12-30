@@ -18,7 +18,7 @@ so an example that breaks fails CI (see ADR 0010).
 | `upload.py` | Pick a small .txt file; see its name, size and first characters. | `file_upload`, `UploadedFile`, session-memory-only storage |
 | `project_inbox.py` | Search, select and edit seeded project records with validation and save feedback (M0-lite baseline fixture). | `page.state` records, keyed list buttons, `form` + `validators.required()`, session-local edits |
 | `desktop_counter.py` | The counter in a native desktop window (needs `pip install 'zolvane[desktop]'`). | `app.run_desktop()`, `zolvane desktop`, loopback secret gate |
-| `studio.py` | Zolvane Studio (M6 spike): a visual builder that is itself a Zolvane app — palette, canvas, property editor, live preview, Python export, JSON save/load. | Dogfooding the public API, `page.state` design model, code generation, `ui.Design` branding |
+| `studio.py` | Zolvane Studio: a visual builder that is itself a Zolvane app — palette, nested-container canvas, property editor, undo/redo, live preview, Python export, JSON save/load. | Dogfooding the public API, `page.state` design tree, code generation, `ui.Design` branding |
 
 New to Zolvane? Work through [the tutorials](../docs/TUTORIALS.md)
 first — they build a dashboard and a chat app step by step — and
